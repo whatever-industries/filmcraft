@@ -58,16 +58,18 @@ impl Transaction {
         let guard = regular(&dir.join(".shared-editor.lock"), true).map_err(fail)?;
         let start = web_time::Instant::now();
         loop {
-            match guard.lock() {
+            // A blocking CIFS flock can remain asleep after the remote holder
+            // releases it. Make every acquisition subject to the same deadline.
+            match guard.try_lock() {
                 Ok(()) => break,
-                Err(e) if possible_smb_contention(&e) => {
-                    if start.elapsed() >= std::time::Duration::from_secs(2) {
-                        return Err(crate::EngineError::SharedLockUnavailable);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                Err(e) => return Err(fail(e)),
+                Err(std::fs::TryLockError::WouldBlock) => (),
+                Err(std::fs::TryLockError::Error(e)) if possible_smb_contention(&e) => (),
+                Err(std::fs::TryLockError::Error(e)) => return Err(fail(e)),
             }
+            if start.elapsed() >= std::time::Duration::from_secs(2) {
+                return Err(crate::EngineError::SharedLockUnavailable);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let state: State = match regular(&dir.join(".shared-editors.json"), false) {
             Ok(file) => {

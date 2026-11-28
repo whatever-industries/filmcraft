@@ -1087,3 +1087,22 @@ fn reviewing_multiple_names_and_a_margin_preserves_the_draft_until_the_whole_sav
     assert_eq!(reopened.project.settings.title_safe.0, 16.);
     assert!(!alice.is_dirty());
 }
+
+#[test]
+fn a_busy_shared_transaction_refuses_save_without_releasing_the_editors_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let (mut alice, mut bob) = shared_pair(&f);
+    alice.execute("project.select", json!({"items":[f.cut]})).unwrap();
+    alice.execute("clip.rename", json!({"item":f.cut,"name":"Unsaved rename"})).unwrap();
+    let prior = manifest(&f);
+    let guard = fs::OpenOptions::new().read(true).write(true).open(f.manifest.with_file_name(".shared-editor.lock")).unwrap();
+    guard.lock().unwrap();
+    assert!(matches!(alice.execute("file.save", json!({})), Err(EngineError::SharedLockUnavailable)));
+    assert_eq!(manifest(&f), prior);
+    drop(guard);
+    assert!(alice.is_dirty());
+    assert!(bob.execute("project.select", json!({"items":[f.cut]})).unwrap_err().to_string().contains("Alice"));
+    alice.execute("file.save", json!({})).unwrap();
+    assert_eq!(f.open().project.items[&f.cut].name, "Unsaved rename");
+}
