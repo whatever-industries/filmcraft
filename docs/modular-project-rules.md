@@ -46,6 +46,10 @@ Check an item when it lands on the relevant upstream `main`. Later entries descr
 
 **Close #1049** when the merged single-editor workflow passes the production acceptance run. Multi-editor collaboration follows as phase two.
 
+## Multi-editor trial on the fork
+
+Two editors can join the same modular project on one Mac. The trial covers bin-item selection, independent saves, and recovery after a disconnect or an interrupted Save. The [one-Mac trial guide](shared-bin-trial.md) includes a disposable project and a nine-case replay. A two-computer run on shared storage is the next qualification step.
+
 ## Project folders and independent bins
 
 Folders contain folders and bins. Editorial bins contain directly filed items. Each sequence refers to sources by project-wide item ID, including sources in other bins. Duplicate names are allowed. Directory commands distinguish folder IDs from bin IDs.
