@@ -157,6 +157,8 @@ pub enum EngineError {
     Disabled(String, String),
     #[error("invalid parameters for `{cmd}`: {msg}")]
     BadParams { cmd: String, msg: String },
+    #[error("the shared transaction lock is unavailable; retry the operation")]
+    SharedLockUnavailable,
     #[error("no active sequence")]
     NoSequence,
     #[error("edit failed: {0}")]

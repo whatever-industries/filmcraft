@@ -173,7 +173,11 @@ impl Session {
         let result = Transaction::open(self.folder()?.snapshot.directory().map_err(fail)?, Some((&peer.lineage, peer.id))).and_then(|tx| {
             if tx.state.lineage == peer.lineage && tx.state.peers.contains_key(&peer.id) { Ok(tx) } else { Err(fail("shared session expired")) }
         });
-        if result.is_err() {
+        // A failed transaction-lock acquisition cannot establish that our
+        // lifetime lock expired. Refuse this operation and revalidate on retry.
+        if let Err(error) = &result
+            && !matches!(error, EngineError::SharedLockUnavailable)
+        {
             self.disconnect_shared(&Value::Null)?;
         }
         result

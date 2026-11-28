@@ -60,7 +60,10 @@ impl Transaction {
         loop {
             match guard.lock() {
                 Ok(()) => break,
-                Err(e) if possible_smb_contention(&e) && start.elapsed() < std::time::Duration::from_secs(2) => {
+                Err(e) if possible_smb_contention(&e) => {
+                    if start.elapsed() >= std::time::Duration::from_secs(2) {
+                        return Err(crate::EngineError::SharedLockUnavailable);
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 Err(e) => return Err(fail(e)),
