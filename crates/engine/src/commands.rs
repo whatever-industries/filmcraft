@@ -4432,6 +4432,15 @@ fn build() -> Vec<CommandSpec> {
             crate::folder_edit::shared::disconnected,
             Session::reconnect_shared
         ),
+        cmd!(
+            "project.closeSharedBin",
+            "Close Shared Bin",
+            [],
+            None,
+            r#"{"bin":id,"decision":"clean|save|discard"}"#,
+            crate::folder_edit::shared::joined,
+            Session::close_shared_bin
+        ),
         cmd!("project.saveBin", "Save Bin", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::save_bin),
         cmd!("project.discardBin", "Discard Bin Changes", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::discard_bin),
     ]);

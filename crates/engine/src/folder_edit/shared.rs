@@ -224,6 +224,10 @@ impl Session {
     }
 
     fn publish_preview(&mut self, tx: &mut Transaction) -> Result<()> {
+        self.update_shared_preview(tx, None)
+    }
+
+    fn update_shared_preview(&mut self, tx: &mut Transaction, closing: Option<filmcraft_project::BinId>) -> Result<()> {
         let id = self.shared_ref()?.id;
         let mut drafts = merge::preview(&self.folder()?.project, &self.project);
         // The contested name is private until resolved. Other live fields still propagate.
@@ -234,7 +238,11 @@ impl Session {
         }
         drafts.retain(|_, preview| *preview != registry::Preview::default());
         let peer = tx.state.peers.get_mut(&id).ok_or_else(|| fail("shared session expired"))?;
-        if peer.drafts != drafts {
+        let count = peer.selected.len();
+        if let Some(bin) = closing {
+            peer.selected.retain(|item| self.project.root.parent_of(*item) != Some(bin));
+        }
+        if peer.drafts != drafts || peer.selected.len() != count {
             peer.drafts = drafts;
             tx.write()?;
         }
@@ -277,6 +285,7 @@ impl Session {
             || matches!(
                 id,
                 "file.save"
+                    | "project.closeSharedBin"
                     | "project.leaveShared"
                     | "project.sharedStatus"
                     | "project.disconnectShared"

@@ -309,19 +309,34 @@ impl Session {
             let id = bin_id(p, &self.project, &self.project)?;
             return self.save_warm(Some(id));
         }
+        self.save_bin_candidate(p, self.project.clone())
+    }
+
+    fn save_bin_candidate(&mut self, p: &Value, candidate: Arc<Project>) -> Result<Value> {
         let folder = self.folder()?;
         let id = bin_id(p, &folder.project, &self.project)?;
-        let status = scope::status(&folder.project, &self.project);
+        let changed = !Arc::ptr_eq(&self.project, &candidate);
+        let status = scope::status(&folder.project, &candidate);
         let reviewed = self.reviewed_relink.filter(|id| folder.project.item(*id) != self.project.item(*id));
         if !status.bins.contains(&id) {
             folder
                 .snapshot
                 .while_current(|| {
-                    checkpoint(self.persistence.as_ref(), status.dirty().then(|| self.project.clone()), self.revision, self.path.clone(), reviewed)
+                    checkpoint(
+                        self.persistence.as_ref(),
+                        status.dirty().then(|| candidate.clone()),
+                        self.revision + u64::from(changed),
+                        self.path.clone(),
+                        reviewed,
+                    )
                 })
                 .map_err(|e| EngineError::Other(format!("no new folder revision was published: {e}")))?;
             if let Some(f) = &mut self.editing_folder {
                 f.cleanup = None;
+            }
+            if changed {
+                self.project = candidate;
+                self.bump();
             }
             if !status.dirty() {
                 self.saved_revision = self.revision;
@@ -329,8 +344,8 @@ impl Session {
             return Ok(json!({"bin":id,"bytes":0,"folderRevision":self.folder()?.snapshot.revision()}));
         }
         let mut copies = Vec::new();
-        let partial = Arc::new(scope::project_transfer(&folder.project, &self.project, id, true, &mut copies)?);
-        let remaining = scope::status(&partial, &self.project).dirty();
+        let partial = Arc::new(scope::project_transfer(&folder.project, &candidate, id, true, &mut copies)?);
+        let remaining = scope::status(&partial, &candidate).dirty();
         let mut view = folder.view.clone();
         view.open_sequences.retain(|id| partial.sequence(*id).is_some());
         view.active_sequence = view.active_sequence.filter(|id| partial.sequence(*id).is_some());
@@ -357,21 +372,28 @@ impl Session {
             }
         }
         folder.departures.retain(|(source, _), _| *source != id);
+        self.project = candidate;
         if self.project.next_id < partial.next_id {
             Arc::make_mut(&mut self.project).next_id = partial.next_id;
         }
         folder.project = partial;
         folder.view = view;
         self.history.merge_key = None;
+        let update_checkpoint = changed || !remaining || reviewed.is_some_and(|id| folder.project.item(id) == self.project.item(id));
+        folder.cleanup = update_checkpoint.then_some(id);
+        if changed {
+            self.bump();
+        }
         if !remaining {
             self.saved_revision = self.revision;
         }
-        if !remaining || reviewed.is_some_and(|id| folder.project.item(id) == self.project.item(id)) {
-            folder.cleanup = Some(id);
+        if update_checkpoint {
             checkpoint(self.persistence.as_ref(), remaining.then(|| self.project.clone()), self.revision, self.path.clone(), None)
                 .map_err(|e| EngineError::BinPublished { revision: saved.revision.clone(), message: e.to_string() })?;
         }
-        folder.cleanup = None;
+        if let Some(folder) = &mut self.editing_folder {
+            folder.cleanup = None;
+        }
         self.report_retention_warning(saved.maintenance_warning.as_deref());
         Ok(json!({"bin":id,"bytes":saved.bytes,"retentionWarning":saved.maintenance_warning,"folderRevision":saved.revision}))
     }

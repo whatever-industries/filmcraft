@@ -1089,6 +1089,41 @@ fn reviewing_multiple_names_and_a_margin_preserves_the_draft_until_the_whole_sav
 }
 
 #[test]
+fn saving_a_bin_on_close_leaves_other_name_and_setting_conflicts_for_global_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let (mut alice, mut bob) = shared_pair(&f);
+    let edit = |editor: &mut Session, name: &str, margin: u8| {
+        editor.execute("project.select", json!({"items":[f.cut, f.select]})).unwrap();
+        for item in [f.cut, f.select] {
+            editor.execute("clip.rename", json!({"item":item, "name":name})).unwrap();
+        }
+        editor.execute("file.projectSettings.general", json!({"titleSafe":[margin,20]})).unwrap();
+    };
+    edit(&mut alice, "Alice", 16);
+    alice.execute("project.disconnectShared", json!({})).unwrap();
+    edit(&mut bob, "Bob", 12);
+    bob.execute("file.save", json!({})).unwrap();
+    alice.execute("project.reconnectShared", json!({})).unwrap();
+    let mut close = json!({"bin":f.cuts,"decision":"save"});
+    assert!(alice.execute("project.closeSharedBin", close.clone()).is_err());
+    let review = alice.shared_save_conflict().unwrap();
+    assert_eq!(review["names"], json!({f.cut.0.to_string():{"saved":"Bob","proposed":"Alice"}}));
+    assert!(review.get("margin").is_none() && review.get("saved").is_none());
+    close["revision"] = review["revision"].clone();
+    close["names"] = json!({f.cut.0.to_string():"saved"});
+    alice.execute("project.closeSharedBin", close).unwrap();
+    let disk = f.open();
+    assert_eq!(disk.project.items[&f.select].name, "Bob");
+    assert_eq!(disk.project.settings.title_safe.0, 12.);
+    assert_eq!(alice.project.items[&f.cut].name, "Bob");
+    assert!(alice.execute("file.save", json!({})).is_err());
+    let remaining = alice.shared_save_conflict().unwrap();
+    assert_eq!(remaining["names"], json!({f.select.0.to_string():{"saved":"Bob","proposed":"Alice"}}));
+    assert_eq!(remaining["proposed"], json!([16., 20.]));
+}
+
+#[test]
 fn a_busy_shared_transaction_refuses_save_without_releasing_the_editors_claim() {
     let temp = tempfile::tempdir().unwrap();
     let f = Fixture::new(temp.path());

@@ -30,14 +30,22 @@ For an exact replay of a result posted on #1049, check out the commit linked in 
 | 7–8. Save or discard after reconnecting | When the project path becomes unavailable, Alice keeps her draft and shared edits pause. After reconnecting, she can reclaim the item when Bob releases it. His saved note survives either choice. |
 | 9. Recover after an interrupted Save | The runner stops the writer while it holds the publication lock and kills that process. The shared project opens at one complete revision. Bob can save. Alice recovers her checkpoint with the original project path unavailable. |
 | 10–12. Competing clip names | Alice reconnects with her rename Unsaved. Save lets her keep Bob’s saved name or reclaim the item and publish hers. A fresh editor sees the chosen name, Bob’s note, and Alice’s trim in another bin. Identical names require no choice. |
+| 13–15. Close and reopen Cuts | Alice closes a clean tab, saves a tab, or discards a floating bin. Her sequence closes and Bob can select it. Bob’s unsaved note and Alice’s selection in Selects survive. |
+| 16–17. Resolve a name while closing Cuts | An unrelated save preserves Alice’s name choice. A newer name asks her to choose again. A failed write leaves Cuts open for retry. A fresh editor checks the chosen name and the other Cuts edit together, with no changes to Selects or the project setting. |
 
-A successful run reports all nine original cases and all three rename cases passing.
+A successful run reports all nine original cases, three rename cases, and five close cases passing.
 
 ### Review a shared Save
 
 **Close without saving** keeps the draft. If another editor saves a newer name while the dialog is open, Save requests a new choice. To use your own name, select the item again after its holder releases it. You can accept the saved name while the other editor still holds the item.
 
 Automation starts with `file.save` and reads the `conflict` field returned by `project.sharedStatus` when review is requested. The `names` object maps stable item IDs to their saved and proposed names. Supply the reported revision and a choice for each item in one `file.save` call, for example `{"revision":"<reported revision>","names":{"101":"saved","102":"mine"}}`. Include `"margin":"saved"` or `"margin":"mine"` when the response also contains a title-safe margin. `project.dismissSharedSave` closes the review and preserves outstanding edits.
+
+### Close a shared bin
+
+Close the tab or floating bin. If you have edits in it, choose **Save** or **Discard**. Save can show the current and proposed names for a sequence. Another editor can save an unrelated note during review. If the saved name changes, the dialog shows the new name before publishing any edits. Closing releases your selections in that bin, and your edits in other bins and project settings keep their current save state.
+
+Headless clients use `project.closeSharedBin` with the bin ID and a `decision` of `clean`, `save`, or `discard`. When review is required, read `project.sharedStatus.conflict` and submit `save` again with that review’s revision and name choices. The native close controls use the same command.
 
 ## Trial scope
 

@@ -181,10 +181,10 @@ pub(super) fn request_close(app: &mut FilmcraftApp, k: usize) -> Result<Value, S
         app.bin_views.focus_answer = true;
         return Ok(json!({"bin":bin,"needsDecision":true}));
     }
-    finish(app, bin, app.session.bin_needs_cleanup(bin).then_some("project.saveBin"))
+    finish(app, bin, app.session.bin_needs_cleanup(bin).then_some("project.saveBin"), json!({}))
 }
 
-fn finish(app: &mut FilmcraftApp, bin: BinId, decision: Option<&str>) -> Result<Value, String> {
+pub(crate) fn finish(app: &mut FilmcraftApp, bin: BinId, decision: Option<&str>, mut choices: Value) -> Result<Value, String> {
     let k = app.ui.project_panel.tabs.iter().position(|t| t.bin == bin.0).ok_or("bin view has closed")?;
     let owned: Vec<ItemId> = app
         .session
@@ -200,8 +200,21 @@ fn finish(app: &mut FilmcraftApp, bin: BinId, decision: Option<&str>) -> Result<
         .collect();
     #[cfg(not(target_arch = "wasm32"))]
     app.session.prepare_closing_sequences(&owned).map_err(|e| e.to_string())?;
+    choices["bin"] = json!(bin);
+    #[cfg(not(target_arch = "wasm32"))]
+    let decision = if app.session.shared_session_active() {
+        choices["decision"] = json!(match decision {
+            Some("project.saveBin") => "save",
+            Some("project.discardBin") => "discard",
+            None => "clean",
+            _ => return Err("unknown close decision".into()),
+        });
+        Some("project.closeSharedBin")
+    } else {
+        decision
+    };
     if let Some(command) = decision
-        && let Err(error) = app.session.execute(command, json!({"bin":bin}))
+        && let Err(error) = app.session.execute(command, choices)
     {
         let message = match error {
             filmcraft_engine::EngineError::BinPublished { message, .. } => {
@@ -262,7 +275,7 @@ pub(crate) fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
     if let Some(command) = decision {
         app.bin_views.prompt = None;
-        if finish(app, bin, Some(command)).is_err() {
+        if finish(app, bin, Some(command), json!({})).is_err() {
             app.bin_views.bring_forward = Some(bin.0);
         }
     }

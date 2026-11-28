@@ -88,10 +88,17 @@ class App:
                 "--no-recover",
                 "--data-dir",
                 self.data,
+                "--control-input-only",
                 "--control",
                 str(self.port),
             ],
-            env={**os.environ, "FILMCRAFT_CONTROL_TOKEN": self.token},
+            env={
+                **os.environ,
+                "FILMCRAFT_CONTROL_TOKEN": self.token,
+                # Keep the startup update offer from covering the trial dialogs.
+                # Only the updater in this disposable process sees this version.
+                "FILMCRAFT_PRETEND_VERSION": "9999.0.0",
+            },
             stdout=self.log,
             stderr=self.log,
         )
@@ -467,6 +474,142 @@ def verify_rename_choices():
             print("PASS two native editors: competing rename", choice, flush=True)
 
 
+def bin_is_open(app, bin_id):
+    panel = app.req("ui.inspect", {})["ui"]["project_panel"]
+    return any(tab["bin"] == bin_id for tab in panel["tabs"])
+
+
+def wait_closed(app):
+    for _ in range(60):
+        if not bin_is_open(app, CUTS):
+            return
+        time.sleep(0.1)
+    raise AssertionError("Cuts remained open")
+
+
+@contextlib.contextmanager
+def fresh_reader(folder):
+    reader = App("ColdClose" + secrets.token_hex(4))
+    try:
+        reader.cmd("file.open", path=str(folder / "project.fcmod"))
+        yield reader
+    finally:
+        reader.end()
+
+
+def verify_close():
+    for decision, mode in [("clean", "tab"), ("save", "tab"), ("discard", "window")]:
+        with pair("close-" + decision) as (folder, alice, bob):
+            view = alice.cmd("projectPanel.openBin", bin=CUTS, how=mode)
+            bob.cmd("projectPanel.openBin", bin=CUTS, how=mode)
+            for app in (alice, bob):
+                app.cmd("sequence.open", item=23)
+            alice.cmd("project.select", items=[23, 24])
+            bob.cmd("project.select", items=[102])
+            bob.cmd("metadata.set", item=102, field="Description", value="Bob draft")
+            if decision != "clean":
+                alice.cmd("clip.rename", item=23, name="Alice cut")
+            if mode == "tab":
+                click_when_visible(alice, f"project.tab.{view['tab']}.close")
+            else:
+                window = alice.req("ui.elements", {"prefix": f"projectBin.{view['tab']}.window"})[0]
+                x, y, width, _ = window["rect"]
+                # Click the title bar's close button above the bin contents.
+                alice.req("ui.click", {"x": x + width - 10, "y": y - 17})
+            if decision != "clean":
+                click_when_visible(alice, "project.closeBin." + decision)
+            wait_closed(alice)
+            assert 23 not in alice.cmd("state.inspect")["open_sequences"]
+            assert bin_is_open(bob, CUTS) and bob.cmd("project.inspect")["activeSequence"] == 23
+            peers = bob.cmd("project.sharedStatus")["peers"].values()
+            assert {p["name"]: p["selected"] for p in peers} == {"Alice": [24], "Bob": [102]}
+            bob.cmd("project.select", items=[23, 102])
+            assert bob.cmd("project.binStatus")["dirtyBins"] == [CUTS]
+            expected = "Alice cut" if decision == "save" else "Cuts sequence"
+            assert bob.cmd("metadata.get", item=23)["name"] == expected
+            with fresh_reader(folder) as reader:
+                assert reader.cmd("metadata.get", item=23)["name"] == expected
+                assert not reader.cmd("metadata.get", item=102)["metadata"].get("Description")
+            alice.cmd("projectPanel.openBin", bin=CUTS, how=mode)
+            assert alice.cmd("metadata.get", item=23)["name"] == expected
+            bob.cmd("file.save")
+            with fresh_reader(folder) as reader:
+                assert reader.cmd("metadata.get", item=102)["metadata"]["Description"] == "Bob draft"
+            print("PASS native shared bin close:", decision, mode, flush=True)
+
+
+def verify_close_review():
+    for choice, newer in [("mine", "note"), ("saved", "name")]:
+        with pair("close-review-" + newer) as (folder, alice, bob):
+            view = alice.cmd("projectPanel.openBin", bin=CUTS, how="tab")
+            alice.cmd("project.select", items=[23])
+            alice.cmd("clip.rename", item=23, name="Alice cut")
+            alice.cmd("project.disconnectShared")
+            bob.cmd("project.select", items=[23])
+            bob.cmd("clip.rename", item=23, name="Bob cut")
+            bob.cmd("file.save")
+            alice.cmd("project.reconnectShared")
+            trim(alice, 24)
+            alice.cmd("file.projectSettings.general", titleSafe=[16, 20])
+            if choice == "mine":
+                bob.cmd("project.select", items=[102])
+                alice.cmd("project.select", items=[23, 101])
+            else:
+                alice.cmd("project.select", items=[101])
+            alice.cmd("metadata.set", item=101, field="Description", value="Alice in Cuts")
+            click_when_visible(alice, f"project.tab.{view['tab']}.close")
+            click_when_visible(alice, "project.closeBin.save")
+            def reviewed_name():
+                review = alice.cmd("project.sharedStatus")["conflict"]
+                assert review["bin"] == CUTS and set(review["names"]) == {"23"}
+                return review["names"]["23"]["saved"]
+            assert reviewed_name() == "Bob cut"
+            if newer == "name":
+                bob.cmd("clip.rename", item=23, name="Bob final")
+            else:
+                bob.cmd("metadata.set", item=102, field="Description", value="Bob final note")
+            bob.cmd("file.save")
+            if newer == "note":
+                with (folder / ".writer.lock").open("r+b") as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX)
+                    click_when_visible(alice, "shared.name.23.mine")
+                    for _ in range(60):
+                        if alice.req("ui.elements", {"prefix": "shared.save.retry"}):
+                            break
+                        time.sleep(0.1)
+                    else:
+                        raise AssertionError("failed Save did not offer a retry")
+                    assert bin_is_open(alice, CUTS)
+                    peers = alice.cmd("project.sharedStatus")["peers"].values()
+                    assert 23 in next(p["selected"] for p in peers if p["name"] == "Alice")
+                    disk = snapshot(folder)["items"]
+                    assert disk["23"]["name"] == "Bob cut"
+                    assert disk["101"].get("metadata", {}).get("Description") is None
+                    assert alice.cmd("metadata.get", item=23)["name"] == "Alice cut"
+                click_when_visible(alice, "shared.save.retry")
+            else:
+                click_when_visible(alice, "shared.name.23." + choice)
+            if newer == "name":
+                assert reviewed_name() == "Bob final" and bin_is_open(alice, CUTS)
+                with fresh_reader(folder) as reader:
+                    assert reader.cmd("metadata.get", item=23)["name"] == "Bob final"
+                    assert not reader.cmd("metadata.get", item=101)["metadata"].get("Description")
+                click_when_visible(alice, "shared.name.23.saved")
+            wait_closed(alice)
+            status = alice.cmd("project.binStatus")
+            assert status["dirtyBins"] == [80] and status["projectSettingsDirty"]
+            assert alice.cmd("file.projectSettings.general")["titleSafe"] == [16, 20]
+            assert alice.cmd("sequence.inspect", item=24)["video"][0]["items"][0]["duration"] == length(fixture_project, 24) - FRAME_TICKS
+            with fresh_reader(folder) as reader:
+                assert reader.cmd("metadata.get", item=23)["name"] == ("Alice cut" if choice == "mine" else "Bob final")
+                assert reader.cmd("metadata.get", item=101)["metadata"]["Description"] == "Alice in Cuts"
+                if newer == "note":
+                    assert reader.cmd("metadata.get", item=102)["metadata"]["Description"] == "Bob final note"
+                assert reader.cmd("file.projectSettings.general")["titleSafe"] == [20, 20]
+                assert reader.cmd("sequence.inspect", item=24)["video"][0]["items"][0]["duration"] == length(fixture_project, 24)
+            print("PASS native shared close review:", choice, "after newer", newer, flush=True)
+
+
 def interrupt():
     with pair("interrupted") as (folder, a, b):
         a.cmd("file.save")
@@ -578,5 +721,8 @@ if __name__ == "__main__":
     interrupt()
     print("All nine shared-bin cases passed.", flush=True)
     verify_rename_choices()
-    shutil.rmtree(root)
     print("All three rename cases passed.", flush=True)
+    verify_close()
+    verify_close_review()
+    shutil.rmtree(root)
+    print("All five shared bin close cases passed.", flush=True)
