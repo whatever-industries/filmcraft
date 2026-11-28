@@ -361,6 +361,112 @@ def verify():
             print("PASS two native editors:", case, flush=True)
 
 
+def click_when_visible(app, widget):
+    for _ in range(80):
+        if widget in json.dumps(app.req("ui.elements", dict(prefix=widget))):
+            app.req("ui.click", dict(id=widget))
+            return
+        time.sleep(0.1)
+    raise AssertionError(("missing dialog control", widget))
+
+
+def confirm_checkpoint(app):
+    assert app.cmd("file.autoSaveNow")["path"]
+    for _ in range(240):
+        status = app.cmd("file.autoSaveStatus")
+        manifest = Path(status["sessionDir"]) / "session.json"
+        journals = status["status"].get("journalsWritten", status["status"].get("journals_written", 0))
+        if journals and manifest.exists() and json.loads(manifest.read_text()).get("checkpoint"):
+            return
+        time.sleep(0.125)
+    raise AssertionError(("recovery checkpoint did not complete", status))
+
+
+def verify_rename_choices():
+    for choice in ["saved", "mine", "identical"]:
+        with pair("rename-" + choice) as (folder, alice, bob):
+            proposed = "Opening wide"
+            saved = proposed if choice == "identical" else "Street wide"
+            alice.cmd("project.select", items=[101])
+            alice.cmd("clip.rename", item=101, name=proposed)
+            if choice == "mine":
+                alice.cmd("file.projectSettings.general", titleSafe=[16, 20])
+            confirm_checkpoint(alice)
+            assert alice.cmd("project.inspect")["dirty"]
+            alice.cmd("project.disconnectShared")
+            bob.cmd("project.select", items=[101])
+            bob.cmd("clip.rename", item=101, name=saved)
+            bob.cmd("metadata.set", item=101, field="Description", value="Bob note")
+            if choice == "mine":
+                bob.cmd("file.projectSettings.general", titleSafe=[12, 20])
+            bob.cmd("file.save")
+            alice.cmd("project.reconnectShared")
+            assert alice.cmd("project.sharedStatus")["conflict"] is None
+            trim(alice, 24)
+            cold = snapshot(folder)
+            assert name_and_note(cold) == (saved, "Bob note")
+            reader = App("BeforeRename" + choice)
+            try:
+                reader.cmd("file.open", path=str(folder / "project.fcmod"))
+                before = reader.cmd("metadata.get", item=101)
+                assert (before["name"], before["metadata"]["Description"]) == (saved, "Bob note")
+            finally:
+                reader.end()
+            original_length = length(cold, 24)
+            if choice == "identical":
+                alice.cmd("file.save")
+            else:
+                fails(lambda: alice.cmd("file.save"))
+                review = alice.cmd("project.sharedStatus")["conflict"]
+                assert review["names"]["101"] == {"saved": saved, "proposed": proposed}
+                if choice == "mine":
+                    alice.req("ui.key", dict(key="Escape"))
+                else:
+                    click_when_visible(alice, "shared.save.dismiss")
+                for _ in range(50):
+                    if alice.cmd("project.sharedStatus")["conflict"] is None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError("dismissal did not close Save review")
+                assert alice.cmd("project.inspect")["dirty"]
+                assert length(snapshot(folder), 24) == original_length
+                fails(lambda: alice.cmd("file.save"))
+                if choice == "mine":
+                    params = dict(revision=review["revision"], names={"101": "mine"}, margin="mine")
+                    fails(lambda: alice.cmd("file.save", **params), "select")
+                    bob.cmd("clip.rename", item=101, name="Street reverse")
+                    bob.cmd("file.save")
+                    fails(lambda: alice.cmd("file.save", **params), "review")
+                    review = alice.cmd("project.sharedStatus")["conflict"]
+                    assert review["names"]["101"]["saved"] == "Street reverse"
+                    assert length(snapshot(folder), 24) == original_length
+                    bob.cmd("project.deselectAll")
+                    alice.cmd("project.select", items=[101])
+                click_when_visible(alice, "shared.name.101." + choice)
+                if choice == "mine":
+                    assert length(snapshot(folder), 24) == original_length
+                    click_when_visible(alice, "shared.margin.mine")
+            for _ in range(60):
+                if length(snapshot(folder), 24) == original_length - FRAME_TICKS:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("rename decision did not publish the unrelated trim")
+            reader = App("ColdRename" + choice)
+            try:
+                reader.cmd("file.open", path=str(folder / "project.fcmod"))
+                item = reader.cmd("metadata.get", item=101)
+                assert item["name"] == (saved if choice == "saved" else proposed)
+                assert item["metadata"]["Description"] == "Bob note"
+                if choice == "mine":
+                    assert reader.cmd("file.projectSettings.general")["titleSafe"] == [16, 20]
+                assert reader.cmd("sequence.inspect", item=24)["video"][0]["items"][0]["duration"] == original_length - FRAME_TICKS
+            finally:
+                reader.end()
+            print("PASS two native editors: competing rename", choice, flush=True)
+
+
 def interrupt():
     with pair("interrupted") as (folder, a, b):
         a.cmd("file.save")
@@ -369,22 +475,7 @@ def interrupt():
         assert a.cmd("file.autoSaveNow")["path"]
         # Select a PID only after the trial's writer is seen holding the OS publication lock.
         a.cmd("file.projectSettings.general", titleSafe=[12, 20])
-        assert a.cmd("file.autoSaveNow")["path"]
-        for _ in range(240):
-            status = a.cmd("file.autoSaveStatus")
-            meta = Path(status["sessionDir"]) / "session.json"
-            if (
-                meta.exists()
-                and json.loads(meta.read_text()).get("checkpoint")
-                and status["status"].get(
-                    "journalsWritten", status["status"].get("journals_written", 0)
-                )
-                > 0
-            ):
-                break
-            time.sleep(0.125)
-        else:
-            raise AssertionError(("recovery checkpoint did not complete", status))
+        confirm_checkpoint(a)
         a_data = a.data
         fd = os.open(folder / ".writer.lock", os.O_RDONLY)
 
@@ -485,5 +576,7 @@ if __name__ == "__main__":
     fixture_project = make_project()
     verify()
     interrupt()
-    shutil.rmtree(root)
     print("All nine shared-bin cases passed.", flush=True)
+    verify_rename_choices()
+    shutil.rmtree(root)
+    print("All three rename cases passed.", flush=True)

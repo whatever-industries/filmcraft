@@ -92,21 +92,30 @@ impl Session {
         if self.warm_folder.is_some() {
             return self.save_warm(None);
         }
+        self.save_folder_project(path, self.project.clone())
+    }
+
+    fn save_folder_project(&mut self, path: &str, candidate: Arc<Project>) -> Result<Value> {
         let started = web_time::Instant::now();
         let view = self.project_view();
         let folder = self.editing_folder.as_mut().ok_or_else(|| EngineError::Other("open this project folder before saving it".into()))?;
-        let moves = EditingFolder::transfers(&folder.departures, &self.project, None);
         let shared = self.shared.is_some();
         let view = if shared { folder.view.clone() } else { view };
         let saved = if shared {
-            folder.snapshot.save_shared(&folder.project, &self.project, &view)
+            folder.snapshot.save_shared(&folder.project, &candidate, &view)
         } else {
-            folder.snapshot.save_transfers(&folder.project, &folder.view, &self.project, &view, moves)
+            let moves = EditingFolder::transfers(&folder.departures, &candidate, None);
+            folder.snapshot.save_transfers(&folder.project, &folder.view, &candidate, &view, moves)
         }
         .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         folder.departures.clear();
+        let changed = !Arc::ptr_eq(&candidate, &self.project);
+        self.project = candidate;
         folder.project = self.project.clone();
         folder.view = view;
+        if changed {
+            self.bump();
+        }
         self.saved_revision = self.revision;
         self.previews_follow_path();
         self.note_recent_project();

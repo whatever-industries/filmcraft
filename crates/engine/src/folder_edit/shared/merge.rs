@@ -1,7 +1,7 @@
 //! Apply only this participant's changed fields to the latest saved project.
 use super::{Result, fail, registry::Preview};
 use filmcraft_project::{ItemId, Project, ProjectItem};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn field<T: Clone + PartialEq>(base: &T, own: &T, head: &mut T) -> Result<()> {
     if base != own {
@@ -51,7 +51,23 @@ pub(super) fn apply_preview(item: &mut ProjectItem, patch: &Preview) {
     }
 }
 
-pub(super) fn project(base: &Project, own: &Project, latest: &Project, margin: Option<(f64, f64)>) -> Result<Project> {
+#[derive(Clone, Default)]
+pub(super) struct Conflicts {
+    pub names: BTreeSet<ItemId>,
+    pub margin: bool,
+}
+
+// Refresh keeps the editor's draft for fields that Save can resolve. Historical
+// undo states have no resolution dialog, so they use the strict merge.
+fn reviewable<T: Clone + PartialEq>(base: &T, own: &T, head: &mut T, conflicts: Option<&mut Conflicts>, record: impl FnOnce(&mut Conflicts)) -> Result<()> {
+    if let Err(conflict) = field(base, own, head) {
+        record(conflicts.ok_or(conflict)?);
+        head.clone_from(own);
+    }
+    Ok(())
+}
+
+pub(super) fn project(base: &Project, own: &Project, latest: &Project, mut conflicts: Option<&mut Conflicts>) -> Result<Project> {
     let mut updated = latest.clone();
     // Only edits to existing bin items and project settings are qualified in the trial.
     let mut remainder = own.clone();
@@ -65,11 +81,7 @@ pub(super) fn project(base: &Project, own: &Project, latest: &Project, margin: O
     old_settings.title_safe = latest.settings.title_safe;
     new_settings.title_safe = latest.settings.title_safe;
     field(&old_settings, &new_settings, &mut updated.settings)?;
-    if let Some(value) = margin {
-        updated.settings.title_safe = value;
-    } else {
-        field(&base.settings.title_safe, &own.settings.title_safe, &mut updated.settings.title_safe)?;
-    }
+    reviewable(&base.settings.title_safe, &own.settings.title_safe, &mut updated.settings.title_safe, conflicts.as_deref_mut(), |c| c.margin = true)?;
     for (id, item) in &own.items {
         let old = &base.items[id];
         if old == item {
@@ -79,7 +91,9 @@ pub(super) fn project(base: &Project, own: &Project, latest: &Project, margin: O
             return Err(fail("edited item moved to a different bin"));
         }
         let dest = updated.item_mut(*id).ok_or_else(|| fail("edited item was removed"))?;
-        field(&old.name, &item.name, &mut dest.name)?;
+        reviewable(&old.name, &item.name, &mut dest.name, conflicts.as_deref_mut(), |c| {
+            c.names.insert(*id);
+        })?;
         let mut label = (dest.label, dest.custom_label_color);
         field(&(old.label, old.custom_label_color), &(item.label, item.custom_label_color), &mut label)?;
         (dest.label, dest.custom_label_color) = label;

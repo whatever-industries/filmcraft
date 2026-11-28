@@ -2068,7 +2068,11 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.importAaf", "Import AAF…", [], None, r#"{"path":str,"bin":binId?}"#, always, |s, p| {
             crate::aaf_omf::import_document(s, p, "file.importAaf")
         }),
-        cmd!("file.save", "Save", ["File"], Some("Cmd+S"), r#"{"path":str?}"#, always, |s, p| {
+        cmd!("file.save", "Save", ["File"], Some("Cmd+S"), r#"{"path":str?,"revision":str?,"margin":"saved|mine"?,"names":object?}"#, always, |s, p| {
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.shared_session_active() {
+                return s.save_shared_choices(p);
+            }
             let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path (use Save As)"))?;
             write_project(s, &path, true)
         }),
@@ -4416,6 +4420,7 @@ fn build() -> Vec<CommandSpec> {
         ),
         cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::joined, Session::leave_shared),
         cmd!("project.joinShared", "Join Shared Bin Trial", ["File"], None, r#"{"name":str?}"#, crate::folder_edit::shared::joinable, Session::join_shared),
+        query!("project.dismissSharedSave", "Dismiss Shared Save", "{}", Session::dismiss_shared_save),
         query!("project.sharedStatus", "Inspect Shared Bin Session", "{}", Session::shared_status),
         cmd!("project.disconnectShared", "Disconnect Shared Bin Session", [], None, "{}", crate::folder_edit::available, Session::disconnect_shared),
         cmd!(

@@ -4,6 +4,7 @@
 mod mac_share;
 mod merge;
 pub(crate) mod registry;
+mod save;
 use crate::{EngineError, Result, Session};
 use filmcraft_format::project_folder::FolderDirectory;
 use filmcraft_format::project_folder::FolderSnapshot;
@@ -31,6 +32,7 @@ pub(crate) struct Shared {
     reacquire: BTreeSet<ItemId>,
     holders: BTreeMap<ItemId, String>,
     visible: BTreeMap<ItemId, ProjectItem>,
+    conflicts: merge::Conflicts,
     conflict: Option<Value>,
 }
 
@@ -90,6 +92,7 @@ impl Session {
             reacquire: Default::default(),
             holders: Default::default(),
             visible: Default::default(),
+            conflicts: Default::default(),
             conflict: None,
         });
         self.state.project_selection.clear();
@@ -110,6 +113,10 @@ impl Session {
         self.shared.as_mut().ok_or_else(|| fail("join a shared project first"))
     }
     pub fn shared_margin_conflict(&self) -> Option<&Value> {
+        self.shared_save_conflict().filter(|review| review.get("saved").is_some())
+    }
+
+    pub fn shared_save_conflict(&self) -> Option<&Value> {
         self.shared.as_ref()?.conflict.as_ref()
     }
     pub fn shared_preview_item(&self, id: ItemId) -> Option<&ProjectItem> {
@@ -149,7 +156,7 @@ impl Session {
         if tx.state.lineage != peer.lineage {
             return Err(fail("the shared project at this location has changed; your draft is preserved"));
         }
-        self.refresh_shared_head(None)?;
+        self.refresh_shared_head()?;
         let peer = self.shared_mut()?;
         let (id, file) = tx.join(&peer.name)?;
         peer.lifetime = Some(file);
@@ -172,7 +179,7 @@ impl Session {
         result
     }
 
-    fn refresh_shared_head(&mut self, choice: Option<&Value>) -> Result<()> {
+    fn refresh_shared_head(&mut self) -> Result<()> {
         let folder = self.folder()?;
         let path = &self.shared_ref()?.path;
         if FolderDirectory::published_revision(path).map_err(fail)? == folder.snapshot.revision() {
@@ -181,28 +188,9 @@ impl Session {
         let (snapshot, loaded) = FolderSnapshot::open(path).map_err(fail)?;
         let latest = loaded.project;
         let base = folder.project.clone();
-        let (saved, own, was) = (latest.settings.title_safe, self.project.settings.title_safe, base.settings.title_safe);
-        let mut margin = None;
-        if own != was && saved != was && own != saved {
-            let conflict = json!({"saved":saved,"proposed":own,"revision":snapshot.revision()});
-            if let Some(choice) = choice
-                && choice["revision"] == conflict["revision"]
-                && self.shared_ref()?.conflict.as_ref() == Some(&conflict)
-            {
-                margin = Some(match choice["margin"].as_str() {
-                    Some("saved") => saved,
-                    Some("mine") => own,
-                    _ => return Err(fail("choose the saved or proposed margin")),
-                });
-            } else {
-                if choice.is_none() {
-                    return Ok(());
-                }
-                self.shared_mut()?.conflict = Some(conflict.clone());
-                return Err(fail(format!("choose a title-safe margin before Save: {conflict}")));
-            }
-        }
-        let next = merge::project(&base, &self.project, &latest, margin)?;
+        let mut conflicts = self.shared_ref()?.conflicts.clone();
+        let next = merge::project(&base, &self.project, &latest, Some(&mut conflicts))?;
+        self.shared_mut()?.conflicts = conflicts;
         let view = loaded.view.unwrap_or_default();
         let folder = self.editing_folder.as_mut().ok_or_else(|| fail("missing folder"))?;
         folder.snapshot = snapshot;
@@ -228,13 +216,19 @@ impl Session {
         }
         self.sync_persistence();
         self.previews.live.publish_project(self.project.clone());
-        self.shared_mut()?.conflict = None;
         Ok(())
     }
 
     fn publish_preview(&mut self, tx: &mut Transaction) -> Result<()> {
         let id = self.shared_ref()?.id;
-        let drafts = merge::preview(&self.folder()?.project, &self.project);
+        let mut drafts = merge::preview(&self.folder()?.project, &self.project);
+        // The contested name is private until resolved. Other live fields still propagate.
+        for item in &self.shared_ref()?.conflicts.names {
+            if let Some(preview) = drafts.get_mut(item) {
+                preview.name = None;
+            }
+        }
+        drafts.retain(|_, preview| *preview != registry::Preview::default());
         let peer = tx.state.peers.get_mut(&id).ok_or_else(|| fail("shared session expired"))?;
         if peer.drafts != drafts {
             peer.drafts = drafts;
@@ -250,6 +244,8 @@ impl Session {
         }
         let base = &self.editing_folder.as_ref().ok_or_else(|| fail("missing folder"))?.project;
         let peer = self.shared.as_mut().ok_or_else(|| fail("missing shared session"))?;
+        peer.conflicts.names.retain(|id| base.item(*id).zip(self.project.item(*id)).is_some_and(|(saved, own)| saved.name != own.name));
+        peer.conflicts.margin &= base.settings.title_safe != self.project.settings.title_safe;
         peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id));
         peer.holders =
             tx.state.peers.iter().filter(|(other, _)| **other != id).flat_map(|(_, p)| p.selected.iter().map(|item| (*item, p.name.clone()))).collect();
@@ -260,16 +256,13 @@ impl Session {
     pub fn poll_shared_preview(&mut self) -> Result<()> {
         let mut tx = self.shared_transaction()?;
         // Conflicting settings are reviewed on explicit Save. Browsing stays available.
-        self.refresh_shared_head(None)?;
+        self.refresh_shared_head()?;
         self.publish_preview(&mut tx)
     }
 
     pub(crate) fn shared_status(&mut self, _: &Value) -> Result<Value> {
         let mut tx = self.shared_transaction()?;
-        // Keep a conflicting draft intact until the user's explicit Save.
-        if self.shared_ref()?.conflict.is_none() {
-            self.refresh_shared_head(None)?;
-        }
+        self.refresh_shared_head()?;
         self.publish_preview(&mut tx)?;
         Ok(json!({"connected":true,"peers":tx.state.peers,"conflict":self.shared_ref()?.conflict}))
     }
@@ -279,7 +272,8 @@ impl Session {
             || self.exec_depth > 0
             || matches!(
                 id,
-                "project.leaveShared"
+                "file.save"
+                    | "project.leaveShared"
                     | "project.sharedStatus"
                     | "project.disconnectShared"
                     | "project.reconnectShared"
@@ -291,23 +285,25 @@ impl Session {
             return Ok(None);
         }
         let selection = matches!(id, "project.select" | "project.selectAll" | "project.deselectAll");
-        if !journal && !selection && id != "file.save" {
+        if !journal && !selection {
             return Ok(None);
         }
         let mut tx = self.shared_transaction()?;
         let actor = self.shared_ref()?.id;
-        if matches!(id, "file.save" | "project.saveBin") {
+        if !selection {
+            self.refresh_shared_head()?;
+        }
+        if id == "project.saveBin" {
             if p.get("path").is_some() {
                 return Err(fail("shared Save must target the open project"));
+            }
+            if self.save_review()?.is_some() {
+                return Err(fail("use global Save to review conflicting shared edits"));
             }
             if !self.shared_ref()?.reacquire.is_empty() {
                 return Err(fail("select your edited items again before saving the recovered draft"));
             }
-            self.refresh_shared_head((id == "file.save").then_some(p))?;
             return Ok(Some(tx));
-        }
-        if !selection {
-            self.refresh_shared_head(None)?;
         }
         let mine = &tx.state.peers[&actor].selected;
         let targets: Vec<ItemId> = match id {

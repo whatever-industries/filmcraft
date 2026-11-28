@@ -13,6 +13,8 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
+#[cfg(not(target_arch = "wasm32"))]
+mod shared_save;
 mod textures;
 mod window;
 

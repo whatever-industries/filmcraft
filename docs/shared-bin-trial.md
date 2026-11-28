@@ -18,7 +18,7 @@ cargo build --locked -p filmcraft-format --example project_folder
 python3 crates/ui-egui/examples/shared_bin_trial/run.py
 ```
 
-For an exact replay of a result posted on #1049, check out the commit linked in that result before building. The runner creates two bins, Cuts and Selects, with a 36-frame sequence in each. It prints the temporary project directory at startup, removes it on success, and leaves it available for diagnosis on failure. The last case deliberately terminates one of the editors the runner launched.
+For an exact replay of a result posted on #1049, check out the commit linked in that result before building. The runner creates two bins, Cuts and Selects, with a 36-frame sequence in each. It prints the temporary project directory at startup, removes it on success, and leaves it available for diagnosis on failure. The interrupted-Save case deliberately terminates one of the editors the runner launched.
 
 ## What passes
 
@@ -29,8 +29,15 @@ For an exact replay of a result posted on #1049, check out the commit linked in 
 | 5–6. Save or discard after handing off an item | An overlapping selection identifies Alice as the holder and preserves Bob’s previous selection. After Alice releases the item, Bob can save his note while her rename stays Unsaved. Alice can then save or discard her rename. |
 | 7–8. Save or discard after reconnecting | When the project path becomes unavailable, Alice keeps her draft and shared edits pause. After reconnecting, she can reclaim the item when Bob releases it. His saved note survives either choice. |
 | 9. Recover after an interrupted Save | The runner stops the writer while it holds the publication lock and kills that process. The shared project opens at one complete revision. Bob can save. Alice recovers her checkpoint with the original project path unavailable. |
+| 10–12. Competing clip names | Alice reconnects with her rename Unsaved. Save lets her keep Bob’s saved name or reclaim the item and publish hers. A fresh editor sees the chosen name, Bob’s note, and Alice’s trim in another bin. Identical names require no choice. |
 
-A successful run prints nine PASS lines and exits with “All nine shared-bin cases passed.”
+A successful run reports all nine original cases and all three rename cases passing.
+
+### Review a shared Save
+
+**Close without saving** keeps the draft. If another editor saves a newer name while the dialog is open, Save requests a new choice. To use your own name, select the item again after its holder releases it. You can accept the saved name while the other editor still holds the item.
+
+Automation starts with `file.save` and reads the `conflict` field returned by `project.sharedStatus` when review is requested. The `names` object maps stable item IDs to their saved and proposed names. Supply the reported revision and a choice for each item in one `file.save` call, for example `{"revision":"<reported revision>","names":{"101":"saved","102":"mine"}}`. Include `"margin":"saved"` or `"margin":"mine"` when the response also contains a title-safe margin. `project.dismissSharedSave` closes the review and preserves outstanding edits.
 
 ## Trial scope
 

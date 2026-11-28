@@ -1042,3 +1042,48 @@ fn shared_disconnect_preserves_draft_and_requires_a_fresh_claim() {
         assert_eq!(disk.project.items[&f.cut].metadata["Description"], "Bob's note");
     }
 }
+
+#[test]
+fn reviewing_multiple_names_and_a_margin_preserves_the_draft_until_the_whole_save_succeeds() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let (mut alice, mut bob) = shared_pair(&f);
+    let edit = |editor: &mut Session, name, margin| {
+        editor.execute("project.select", json!({"items":[f.cut,f.select]})).unwrap();
+        for item in [f.cut, f.select] {
+            editor.execute("clip.rename", json!({"item":item,"name":name})).unwrap();
+        }
+        editor.execute("file.projectSettings.general", json!({"titleSafe":[margin,20]})).unwrap();
+    };
+    edit(&mut alice, "Opening wide", 16);
+    alice.execute("project.disconnectShared", json!({})).unwrap();
+    edit(&mut bob, "Street wide", 12);
+    bob.execute("metadata.set", json!({"item":f.cut,"field":"Description","value":"Bob note"})).unwrap();
+    bob.execute("file.save", json!({})).unwrap();
+    alice.execute("project.reconnectShared", json!({})).unwrap();
+    let published = manifest(&f);
+    assert!(alice.execute("project.saveBin", json!({"bin":f.cuts})).is_err());
+    assert!(alice.execute("file.save", json!({})).is_err());
+    let review = alice.shared_save_conflict().unwrap();
+    assert_eq!(review["names"].as_object().unwrap().len(), 2);
+    let mut choices = json!({"revision":review["revision"],"names":{f.cut.0.to_string():"saved", f.select.0.to_string():"mine"}});
+    bob.execute("project.select", json!({"items":[f.cut]})).unwrap();
+    alice.execute("project.select", json!({"items":[f.select]})).unwrap();
+    assert!(alice.execute("file.save", choices.clone()).is_err());
+    choices["margin"] = json!("mine");
+    let lock = fs::OpenOptions::new().read(true).write(true).open(f.manifest.with_file_name(".writer.lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(alice.execute("file.save", choices.clone()).is_err());
+    assert_eq!(manifest(&f), published);
+    assert!(alice.is_dirty());
+    assert_eq!(alice.project.items[&f.cut].name, "Opening wide");
+    assert!(alice.shared_save_conflict().is_some());
+    drop(lock);
+    alice.execute("file.save", choices).unwrap();
+    let reopened = f.open();
+    assert_eq!(reopened.project.items[&f.cut].name, "Street wide");
+    assert_eq!(reopened.project.items[&f.select].name, "Opening wide");
+    assert_eq!(reopened.project.items[&f.cut].metadata["Description"], "Bob note");
+    assert_eq!(reopened.project.settings.title_safe.0, 16.);
+    assert!(!alice.is_dirty());
+}
