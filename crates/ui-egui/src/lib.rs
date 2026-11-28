@@ -337,6 +337,8 @@ pub struct FilmcraftApp {
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
+    #[cfg(not(target_arch = "wasm32"))]
+    shared_poll: f64,
     /// Admitted `ui.screenshot` requests and their completion slots.
     pub(crate) shots: capture::Shots,
     /// Fresh raw-input surface geometry, refreshed in `raw_input_hook` for UI and logic callbacks.

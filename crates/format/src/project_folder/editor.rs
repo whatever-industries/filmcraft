@@ -224,7 +224,28 @@ impl FolderSnapshot {
         after_view: &ProjectView,
         moves: TransferSave<'_>,
     ) -> io::Result<SaveResult> {
+        self.save_changes(before, before_view, after, after_view, moves, false)
+    }
+
+    /// Publish only existing shared items and settings; another participant's
+    /// outstanding move history and the current project view belong to the head.
+    pub fn save_shared(&mut self, before: &Project, after: &Project, view: &ProjectView) -> io::Result<SaveResult> {
+        self.save_changes(before, view, after, view, TransferSave::default(), true)
+    }
+
+    fn save_changes(
+        &mut self,
+        before: &Project,
+        before_view: &ProjectView,
+        after: &Project,
+        after_view: &ProjectView,
+        mut moves: TransferSave<'_>,
+        shared: bool,
+    ) -> io::Result<SaveResult> {
         let (_guard, prior_bytes, prior, mut delta) = self.verified_writer()?;
+        if shared && let Some(revision) = &prior.revision {
+            moves.active_move_bases.clone_from(&revision.active_move_bases);
+        }
         let folder = delta.folder;
         let mut before_bins = BinRecords::new(before)?;
         after.validate_directory().map_err(invalid)?;

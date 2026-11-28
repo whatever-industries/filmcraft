@@ -1,0 +1,119 @@
+//! A small rendezvous on the shared volume. The OS owns each participant's
+//! lifetime lock. All selection replacements are serialized by a separate lock.
+use super::{Result, fail};
+use filmcraft_project::{HexColor, ItemId, Label};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(super) struct Preview {
+    pub name: Option<String>,
+    pub label: Option<(Label, Option<HexColor>)>,
+    pub metadata: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Peer {
+    pub name: String,
+    pub selected: BTreeSet<ItemId>,
+    pub drafts: BTreeMap<ItemId, Preview>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct State {
+    pub lineage: String,
+    serial: u64,
+    pub peers: BTreeMap<u64, Peer>,
+}
+
+fn regular(path: &Path, create: bool) -> io::Result<File> {
+    if let Ok(m) = path.symlink_metadata()
+        && !m.is_file()
+    {
+        return Err(io::Error::other("expected regular shared-session file"));
+    }
+    OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path)
+}
+
+pub(crate) struct Transaction {
+    _guard: File,
+    dir: PathBuf,
+    pub(super) state: State,
+}
+
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+impl Transaction {
+    pub fn open(dir: &Path) -> Result<Self> {
+        let guard = regular(&dir.join(".shared-editor.lock"), true).map_err(fail)?;
+        guard.lock().map_err(fail)?;
+        let state: State = match regular(&dir.join(".shared-editors.json"), false) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).map_err(fail)?;
+                if bytes.len() > MAX_BYTES {
+                    return Err(fail("shared session is too large"));
+                }
+                serde_json::from_slice(&bytes).map_err(fail)?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
+            Err(e) => return Err(fail(e)),
+        };
+        let mut dead = Vec::new();
+        for &id in state.peers.keys() {
+            let path = dir.join(format!(".shared-editor-{id}.lock"));
+            match regular(&path, false).and_then(|f| match f.try_lock() {
+                Ok(()) => Ok(true),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+                Err(std::fs::TryLockError::Error(e)) => Err(e),
+            }) {
+                Ok(true) => {
+                    dead.push(id);
+                }
+                Ok(false) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => dead.push(id),
+                Err(e) => return Err(fail(e)),
+            }
+        }
+        let mut tx = Self { _guard: guard, dir: dir.into(), state };
+        if !dead.is_empty() {
+            for id in &dead {
+                tx.state.peers.remove(id);
+            }
+            tx.write()?;
+            for id in dead {
+                let _ = std::fs::remove_file(dir.join(format!(".shared-editor-{id}.lock")));
+            }
+        }
+        Ok(tx)
+    }
+
+    pub fn join(&mut self, name: &str) -> Result<(u64, File)> {
+        if self.state.peers.len() >= 32 {
+            return Err(fail("shared session is full"));
+        }
+        if self.state.lineage.is_empty() {
+            self.state.lineage =
+                format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(fail)?.as_nanos());
+        }
+        let id = self.state.serial.checked_add(1).ok_or_else(|| fail("shared session exhausted"))?;
+        let file = regular(&self.dir.join(format!(".shared-editor-{id}.lock")), true).map_err(fail)?;
+        file.try_lock().map_err(fail)?;
+        let name = if name.is_empty() { format!("Editor {id}") } else { name.into() };
+        self.state.serial = id;
+        self.state.peers.insert(id, Peer { name, ..Peer::default() });
+        self.write()?;
+        Ok((id, file))
+    }
+    pub fn write(&self) -> Result<()> {
+        let bytes = serde_json::to_vec(&self.state).map_err(fail)?;
+        if bytes.len() > MAX_BYTES {
+            return Err(fail("shared drafts exceed the trial size limit"));
+        }
+        filmcraft_format::atomic_write(&self.dir.join(".shared-editors.json"), &bytes).map_err(fail)
+    }
+}

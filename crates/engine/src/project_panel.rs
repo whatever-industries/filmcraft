@@ -1176,13 +1176,19 @@ fn rename_bin(s: &mut Session, p: &Value) -> Result<Value> {
 /// items, plus the items of the sub-bins named in `expanded` (bins twirled open in List view),
 /// never those of a closed bin. Without `bin`, every item in the project.
 fn select_all(s: &mut Session, p: &Value) -> Result<Value> {
+    s.state.project_selection = select_all_items(s, p)?;
+    let mut result = json!({"selected": s.state.project_selection.len()});
+    if let Some(bin) = p["bin"].as_u64() {
+        result["bin"] = json!(bin);
+    }
+    Ok(result)
+}
+
+pub(crate) fn select_all_items(s: &Session, p: &Value) -> Result<Vec<ItemId>> {
     const CMD: &str = "project.selectAll";
     // strict: a negative or fractional `bin` is an error, not bin 0
     let id = match p.get("bin") {
-        None | Some(Value::Null) => {
-            s.state.project_selection = s.project.items.keys().copied().collect();
-            return Ok(json!({"selected": s.state.project_selection.len()}));
-        }
+        None | Some(Value::Null) => return Ok(s.project.items.keys().copied().collect()),
         Some(b) => BinId(b.as_u64().ok_or_else(|| bad(CMD, "`bin` must be a bin id"))?),
     };
     let bin = s.project.root.find_bin(id).ok_or_else(|| bad(CMD, format!("no bin {}", id.0)))?;
@@ -1205,8 +1211,7 @@ fn select_all(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    s.state.project_selection = sel;
-    Ok(json!({"bin": id.0, "selected": s.state.project_selection.len()}))
+    Ok(sel)
 }
 
 // ------------------------------------------------------------------------------------ registry

@@ -74,6 +74,8 @@ impl FilmcraftApp {
         // the Timeline has had its chance to place a file drop this frame; anything left stays a bin import
         self.pending_timeline_drop = None;
         panels::dialogs::show(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_shared_margin(&ctx);
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, ui);
         if !self.ui.show_status_bar {
@@ -266,6 +268,32 @@ impl FilmcraftApp {
         if close {
             self.ui_error = None;
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FilmcraftApp {
+    fn show_shared_margin(&mut self, ctx: &egui::Context) {
+        let Some(conflict) = self.session.shared_margin_conflict().cloned() else { return };
+        let modal = egui::Modal::new(egui::Id::unique("shared-save-margin")).show(ctx, |ui| {
+            ui.heading(tl!("Choose Title-Safe Margin"));
+            ui.label(tl!("Another editor saved a different margin. Choose which to save with your edits."));
+            for (field, choice, label) in [("saved", "saved", tl!("Use Saved Margin")), ("proposed", "mine", tl!("Use My Margin"))] {
+                let caption = format!("{}  {}% × {}%", label, conflict[field][0], conflict[field][1]);
+                let button = ui.button(&caption);
+                self.auto.add(&format!("shared.margin.{choice}"), button.rect, &caption);
+                if button.clicked() {
+                    let params = serde_json::json!({"margin":choice,"revision":conflict["revision"]});
+                    if let Err(e) = crate::menus::invoke(self, ctx, "file.save", params) {
+                        self.ui.status = e;
+                    }
+                }
+            }
+        });
+        ctx.accesskit_node_builder(modal.response.id, |node| {
+            node.set_role(egui::accesskit::Role::Dialog);
+            node.set_label(tl!("Choose Title-Safe Margin"));
+        });
     }
 }
 

@@ -558,6 +558,8 @@ pub struct Session {
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
     #[cfg(not(target_arch = "wasm32"))]
+    shared: Option<folder_edit::shared::Shared>,
+    #[cfg(not(target_arch = "wasm32"))]
     allow_project_folders: bool,
     #[cfg(not(target_arch = "wasm32"))]
     warm_cache: Option<std::path::PathBuf>,
@@ -691,6 +693,8 @@ impl Session {
             prefs_path: None,
             persistence: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
+            #[cfg(not(target_arch = "wasm32"))]
+            shared: None,
             #[cfg(not(target_arch = "wasm32"))]
             allow_project_folders: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -969,11 +973,18 @@ impl Session {
         self.committed_state().1 != self.saved_revision
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn shared_preview_item(&self, id: ItemId) -> Option<&filmcraft_project::ProjectItem> {
+        self.project.item(id)
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         #[cfg(not(target_arch = "wasm32"))]
         self.prepare_warm_command(id, &params)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let shared_tx = self.prepare_shared(id, &params, spec.journal)?;
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
@@ -1037,6 +1048,10 @@ impl Session {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
         self.sync_persistence();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(tx) = shared_tx {
+            self.finish_shared(tx)?;
+        }
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
         self.previews.live.publish_project(self.project.clone());
         let preview_step = self.exec_depth != 0 && self.trim_play.dynamic.is_some() && matches!(id, "timeline.trim" | "timeline.roll");
@@ -1184,6 +1199,8 @@ impl Session {
     }
 
     fn edit_resident<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_shared_edit()?;
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
@@ -1213,6 +1230,8 @@ impl Session {
     /// Like [`Session::edit`], but consecutive calls with the same `key` (and no other edit in
     /// between) share one undo step: dragging a control is one undoable change.
     pub fn edit_merged<R>(&mut self, label: &str, key: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_shared_edit()?;
         #[cfg(not(target_arch = "wasm32"))]
         self.promote_warm_folder()?;
         let merge = self.history.merge_key.as_deref() == Some(key) && self.history.undo.last().is_some_and(|u| u.0 == label);

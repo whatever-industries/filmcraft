@@ -186,6 +186,10 @@ fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
 /// Every Metadata panel row of an item (Clip section, then File section).
 pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
+    metadata_for_item(p, it)
+}
+
+pub fn metadata_for_item(p: &Project, it: &filmcraft_project::ProjectItem) -> Vec<Field> {
     let media = match &it.kind {
         ItemKind::Media(m) => Some(m.as_ref()),
         ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
@@ -278,8 +282,8 @@ fn format_bytes(b: u64) -> String {
 
 fn metadata_get(s: &mut Session, p: &Value) -> Result<Value> {
     let id = metadata_target(s, p).ok_or_else(|| bad("metadata.get", "no item: pass `item` or `clip`, or select one"))?;
-    let it = s.project.item(id).ok_or_else(|| bad("metadata.get", "no such item"))?;
-    let fields = metadata_fields(&s.project, id);
+    let it = s.shared_preview_item(id).ok_or_else(|| bad("metadata.get", "no such item"))?;
+    let fields = metadata_for_item(&s.project, it);
     Ok(json!({"item": id.0, "name": it.name, "fields": fields, "metadata": it.metadata}))
 }
 

@@ -7,7 +7,7 @@
 //! `metadata.label`, `metadata.section.<Clip|File>`.
 
 use egui::{Rect, RichText, Sense, vec2};
-use filmcraft_engine::panels::{Field, metadata_fields};
+use filmcraft_engine::panels::{Field, metadata_for_item};
 use filmcraft_project::{ItemId, Label};
 use serde_json::json;
 
@@ -50,8 +50,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.auto.add("metadata.empty", rect, "Select a clip to view its metadata.");
         return;
     };
-    let fields = metadata_fields(&app.session.project, item);
-    let name = app.session.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
+    let Some(it) = app.session.shared_preview_item(item) else { return };
+    let fields = metadata_for_item(&app.session.project, it);
+    let name = it.name.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))));
     let ui = &mut child;
     let mut elems: Vec<(String, Rect, String)> = Vec::new();

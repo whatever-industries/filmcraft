@@ -4414,6 +4414,19 @@ fn build() -> Vec<CommandSpec> {
             crate::folder_edit::available,
             Session::keep_recovery_version
         ),
+        cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::joined, Session::leave_shared),
+        cmd!("project.joinShared", "Join Shared Bin Trial", ["File"], None, r#"{"name":str?}"#, crate::folder_edit::shared::joinable, Session::join_shared),
+        query!("project.sharedStatus", "Inspect Shared Bin Session", "{}", Session::shared_status),
+        cmd!("project.disconnectShared", "Disconnect Shared Bin Session", [], None, "{}", crate::folder_edit::available, Session::disconnect_shared),
+        cmd!(
+            "project.reconnectShared",
+            "Reconnect Shared Bin Session",
+            ["File"],
+            None,
+            "{}",
+            crate::folder_edit::shared::disconnected,
+            Session::reconnect_shared
+        ),
         cmd!("project.saveBin", "Save Bin", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::save_bin),
         cmd!("project.discardBin", "Discard Bin Changes", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::discard_bin),
     ]);
@@ -5637,6 +5650,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
         s.promoted_undo = None;
         s.warm_folder = None;
         s.editing_folder = None;
+        s.shared = None;
     }
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());

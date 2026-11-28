@@ -96,10 +96,14 @@ impl Session {
         let view = self.project_view();
         let folder = self.editing_folder.as_mut().ok_or_else(|| EngineError::Other("open this project folder before saving it".into()))?;
         let moves = EditingFolder::transfers(&folder.departures, &self.project, None);
-        let saved = folder
-            .snapshot
-            .save_transfers(&folder.project, &folder.view, &self.project, &view, moves)
-            .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        let shared = self.shared.is_some();
+        let view = if shared { folder.view.clone() } else { view };
+        let saved = if shared {
+            folder.snapshot.save_shared(&folder.project, &self.project, &view)
+        } else {
+            folder.snapshot.save_transfers(&folder.project, &folder.view, &self.project, &view, moves)
+        }
+        .map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         folder.departures.clear();
         folder.project = self.project.clone();
         folder.view = view;
@@ -116,6 +120,7 @@ impl Session {
 mod media_check;
 mod recovery;
 mod scope;
+pub(crate) mod shared;
 pub(crate) mod warm;
 
 pub(crate) fn available(s: &Session) -> std::result::Result<(), String> {
@@ -331,10 +336,12 @@ impl Session {
         let folder = self.editing_folder.as_mut().ok_or_else(|| EngineError::Other("missing project folder".into()))?;
         let mut moves = EditingFolder::transfers(&folder.departures, &self.project, Some(id));
         moves.copies = copies;
-        let saved = folder
-            .snapshot
-            .save_transfers(&folder.project, &folder.view, &partial, &view, moves)
-            .map_err(|e| EngineError::Other(format!("bin was not saved: {e}")))?;
+        let saved = if self.shared.is_some() {
+            folder.snapshot.save_shared(&folder.project, &partial, &folder.view)
+        } else {
+            folder.snapshot.save_transfers(&folder.project, &folder.view, &partial, &view, moves)
+        }
+        .map_err(|e| EngineError::Other(format!("bin was not saved: {e}")))?;
         for backup in &saved.move_backups {
             if let Some(capture) = folder.departures.get_mut(&(BinId(backup.source), ItemId(backup.sequence))) {
                 capture.cut = CapturedCut::Archived(backup.snapshot.clone());

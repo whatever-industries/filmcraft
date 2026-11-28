@@ -119,7 +119,7 @@ fn offline_badge(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect, pre: &str, i
 }
 
 fn matches_filter(app: &FilmcraftApp, id: ItemId, filter: &str) -> bool {
-    app.session.project.item(id).is_some_and(|i| pp::listed(&app.session.project, i) && name_matches(&i.name, filter))
+    app.session.shared_preview_item(id).is_some_and(|i| pp::listed(&app.session.project, i) && name_matches(&i.name, filter))
 }
 
 /// The search finds a name holding every word typed, in any order: "comedy manager smiling" finds
@@ -254,6 +254,12 @@ pub(super) struct ItemInteraction<'a> {
 
 pub(super) fn item_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: &mut Actions, interaction: ItemInteraction<'_>) {
     let ItemInteraction { view: v, response: resp, item: id, kind, allow_drag: drag, allow_menu: menu } = interaction;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(holder) = app.session.shared_item_holder(id) {
+        let message = tlf!("Selected by {holder}", holder = holder);
+        resp.clone().on_hover_text(&message);
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(&message));
+    }
     if resp.clicked() {
         let mods = click_modifiers(ui);
         let order = if mods.shift { items_in_view(app, v, &app.ui.project_search.to_ascii_lowercase()) } else { Vec::new() };
@@ -580,7 +586,7 @@ fn slow_click_rename(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respons
         if now >= at {
             ui.ctx().data_mut(|d| d.remove::<(u64, f64)>(key));
             if app.session.state.project_selection == [id] {
-                let name = app.session.project.item(id).map(|i| i.name.clone()).unwrap_or_default();
+                let name = app.session.shared_preview_item(id).map(|i| i.name.clone()).unwrap_or_default();
                 app.ui.project_panel.rename = Some(crate::panels::project::Rename { item: Some(id.0), bin: None, text: name, panel: String::new() });
             }
         } else {
@@ -871,7 +877,7 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
         if !matches_filter(app, id, filter) {
             continue;
         }
-        let Some(it) = app.session.project.item(id).cloned() else { continue };
+        let Some(it) = app.session.shared_preview_item(id).cloned() else { continue };
         let (r, resp) = ui.allocate_exact_size(vec2(lc.width, lc.row_h), Sense::click_and_drag());
         note_hit(ui, v, id, r);
         let name_w = lc.cols.first().map(|c| c.width).unwrap_or(200.0);
@@ -981,7 +987,7 @@ fn hover_time(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Response, r: R
 #[allow(clippy::too_many_arguments)]
 fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &str, show_name: bool, show_dur: bool, sense: Sense) -> Option<egui::Response> {
     let t = app.tokens;
-    let it = app.session.project.item(id).cloned()?;
+    let it = app.session.shared_preview_item(id).cloned()?;
     let mut resp = ui.interact(r.expand(2.0), egui::Id::unique((pre, "card", id.0)), sense);
     let th = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
     let selected = app.session.state.project_selection.contains(&id);
@@ -1159,7 +1165,7 @@ pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
                     continue;
                 }
                 let id = ids[i - bins.len()];
-                let Some(kind) = app.session.project.item(id).map(|x| x.kind.clone()) else { continue };
+                let Some(kind) = app.session.shared_preview_item(id).map(|x| x.kind.clone()) else { continue };
                 let was_selected = app.session.state.project_selection.contains(&id);
                 if let Some(resp) = card(app, ui, r, id, &v.prefix, true, true, Sense::click_and_drag()) {
                     note_hit(ui, v, id, r);

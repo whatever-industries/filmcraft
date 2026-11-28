@@ -967,3 +967,78 @@ fn folder_export_keeps_extension_fields_saved_views_and_unfiled_items() {
     assert_eq!(view.open_sequences, vec![first, second]);
     assert_eq!(view.active_sequence, Some(second));
 }
+
+fn shared_pair(f: &Fixture) -> (Session, Session) {
+    let mut alice = f.open();
+    let mut bob = f.open();
+    alice.execute("project.joinShared", json!({"name":"Alice"})).unwrap();
+    bob.execute("project.joinShared", json!({"name":"Bob"})).unwrap();
+    (alice, bob)
+}
+
+#[test]
+fn shared_settings_choice_commits_the_bin_edit_and_setting_together() {
+    for keep in ["saved", "mine"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Fixture::new(tmp.path());
+        let (mut a, mut b) = shared_pair(&f);
+        for (editor, id, name) in [(&mut a, f.cut, "Alice cut"), (&mut b, f.select, "Bob cut")] {
+            editor.execute("project.select", json!({"items":[id]})).unwrap();
+            editor.execute("clip.rename", json!({"item":id,"name":name})).unwrap();
+        }
+        a.execute("file.projectSettings.general", json!({"titleSafe":[12,20]})).unwrap();
+        b.execute("file.projectSettings.general", json!({"titleSafe":[16,20]})).unwrap();
+        a.execute("file.save", json!({})).unwrap();
+        let prior = manifest(&f);
+        assert!(b.execute("file.save", json!({})).is_err());
+        assert_eq!(prior, manifest(&f));
+        assert!(b.is_dirty());
+        let conflict = b.shared_margin_conflict().unwrap().clone();
+        b.execute("file.save", json!({"revision":conflict["revision"],"margin":keep})).unwrap();
+        let fresh = f.open();
+        assert_eq!(fresh.project.items[&f.cut].name, "Alice cut");
+        assert_eq!(fresh.project.items[&f.select].name, "Bob cut");
+        assert_eq!(fresh.project.settings.title_safe.0, if keep == "saved" { 12.0 } else { 16.0 });
+    }
+}
+
+#[test]
+fn shared_disconnect_preserves_draft_and_requires_a_fresh_claim() {
+    for save in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Fixture::new(tmp.path());
+        let (mut a, mut b) = shared_pair(&f);
+        let select = |s: &mut Session, item: ItemId| s.execute("project.select", json!({"items":[item]}));
+        select(&mut a, f.cut).unwrap();
+        a.execute("clip.rename", json!({"item":f.cut,"name":"New cut"})).unwrap();
+        select(&mut b, f.select).unwrap();
+        assert!(b.execute("project.select", json!({"items":[f.select,f.cut]})).unwrap_err().to_string().contains("Alice"));
+        assert!(b.execute("project.selectAll", json!({})).unwrap_err().to_string().contains("Alice"));
+        assert_eq!(b.state.project_selection, [f.select]);
+        b.poll_shared_preview().unwrap();
+        assert_eq!(b.shared_preview_item(f.cut).unwrap().name, "New cut");
+        a.execute("project.disconnectShared", json!({})).unwrap();
+        assert!(a.execute("clip.rename", json!({"item":f.cut,"name":"Offline edit"})).is_err());
+        select(&mut b, f.cut).unwrap();
+        b.execute("metadata.set", json!({"item":f.cut,"field":"Description","value":"Bob's note"})).unwrap();
+        b.execute("file.save", json!({})).unwrap();
+        let disk = f.open();
+        assert_eq!(disk.project.items[&f.cut].name, "Cut");
+        assert_eq!(disk.project.items[&f.cut].metadata["Description"], "Bob's note");
+        a.execute("project.reconnectShared", json!({})).unwrap();
+        assert!(a.execute("file.save", json!({})).is_err());
+        assert!(select(&mut a, f.cut).is_err());
+        b.execute("project.deselectAll", json!({})).unwrap();
+        assert_eq!(a.project.items[&f.cut].name, "New cut");
+        if save {
+            a.execute("project.selectAll", json!({"bin":f.cuts})).unwrap();
+            a.execute("file.save", json!({})).unwrap();
+        } else {
+            a.execute("project.discardBin", json!({"bin":f.cuts})).unwrap();
+            a.execute("file.save", json!({})).unwrap();
+        }
+        let disk = f.open();
+        assert_eq!(disk.project.items[&f.cut].name, if save { "New cut" } else { "Cut" });
+        assert_eq!(disk.project.items[&f.cut].metadata["Description"], "Bob's note");
+    }
+}

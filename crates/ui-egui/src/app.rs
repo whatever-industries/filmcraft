@@ -90,6 +90,8 @@ impl FilmcraftApp {
             escape_cancel: false,
             loudness: None,
             status_seen: (String::new(), 0.0),
+            #[cfg(not(target_arch = "wasm32"))]
+            shared_poll: 0.0,
             shots: capture::Shots::default(),
             capture_geometry: None,
             capture_epoch: 0,
@@ -331,6 +333,16 @@ impl FilmcraftApp {
         self.logic_theme(ctx);
         let now = self.logic_clock(ctx);
         self.logic_control(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.session.shared_session_connected() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            if now >= self.shared_poll {
+                self.shared_poll = now + 0.25;
+                if let Err(e) = self.session.poll_shared_preview() {
+                    self.ui.status = e.to_string();
+                }
+            }
+        }
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
