@@ -210,7 +210,7 @@ impl CheckpointStore {
         let writing = Instant::now();
         let dir = directory(session, true)?;
         #[cfg(unix)]
-        File::open(session)?.sync_all()?;
+        crate::atomic::sync_directory(session)?;
         let data_path = dir.join(DATA);
         if self.data.is_none() {
             // Never adopt an existing writable file. A failed first publication
@@ -272,7 +272,7 @@ impl CheckpointStore {
             Err(e) => return Err(e),
         }
         #[cfg(unix)]
-        File::open(&dir)?.sync_all()?;
+        crate::atomic::sync_directory(&dir)?;
         let index_stamp = FileStamp::read(&dir.join(&root))?;
         if FileStamp::from_metadata(&file.metadata()?)? != FileStamp::read(&data_path)? {
             return Err(invalid("recovery data file changed during checkpoint"));
@@ -284,7 +284,7 @@ impl CheckpointStore {
         self.live = next;
         let cleanup = (|| -> io::Result<()> {
             #[cfg(unix)]
-            File::open(session)?.sync_all()?;
+            crate::atomic::sync_directory(session)?;
             let end = self.live.values().try_fold(0u64, |end, e| e.end().map(|n| end.max(n)))?;
             if file.metadata()?.len() > end {
                 file.set_len(end)?;

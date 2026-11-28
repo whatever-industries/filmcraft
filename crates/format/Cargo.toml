@@ -23,5 +23,8 @@ craft-docpath = { workspace = true }
 serde = { workspace = true }
 sha2 = "0.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+
 [dev-dependencies]
 filmcraft-time = { workspace = true }

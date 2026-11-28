@@ -229,7 +229,7 @@ pub(super) fn commit(
         write(&archive, previous_bytes)?;
     }
     #[cfg(unix)]
-    File::open(folder)?.sync_all()?;
+    crate::atomic::sync_directory(folder)?;
     write(&folder.join(ROOT), &bytes)?;
     Ok(digest(&bytes))
 }

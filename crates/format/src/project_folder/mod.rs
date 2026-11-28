@@ -120,10 +120,21 @@ fn digest(data: &[u8]) -> String {
 }
 
 fn read_member(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(invalid(format!("expected a regular file at {}", path.display())));
+    // On the Mac hosting an SMB share, a nonblocking open can return WouldBlock
+    // while the server recalls a client lease. Keep the same checks on every try.
+    let mut delays = [10, 25, 50, 100, 200, 400, 800].into_iter();
+    loop {
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(invalid(format!("expected a regular file at {}", path.display())));
+        }
+        match read_regular_file_bounded(path, limit) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => match delays.next() {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                None => return Err(e),
+            },
+            result => return result,
+        }
     }
-    read_regular_file_bounded(path, limit)
 }
 
 fn is_digest(hash: &str) -> bool {
@@ -330,8 +341,7 @@ fn materialize(
 pub fn pack_native(source: &Path, folder: &Path) -> io::Result<()> {
     pack(source, folder, publication::stage_record)?;
     #[cfg(unix)]
-    fs::File::open(folder)
-        .and_then(|dir| dir.sync_all())
+    crate::atomic::sync_directory(folder)
         .map_err(|error| io::Error::new(error.kind(), format!("project manifest published, but syncing the project directory failed: {error}")))?;
     Ok(())
 }
@@ -347,7 +357,7 @@ pub fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]
     }
     assemble(folder, &manifest, &root)?;
     #[cfg(unix)]
-    fs::File::open(folder)?.sync_all()?;
+    crate::atomic::sync_directory(folder)?;
     write_new(&root, &bytes)
 }
 

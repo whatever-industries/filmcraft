@@ -88,8 +88,8 @@ impl Copy<'_> {
         }
         #[cfg(unix)]
         {
-            fs::File::open(self.destination)?.sync_all()?;
-            fs::File::open(_parent)?.sync_all()?;
+            crate::atomic::sync_directory(self.destination)?;
+            crate::atomic::sync_directory(_parent)?;
         }
         atomic_write_new(&self.destination.join(ROOT), root)
     }

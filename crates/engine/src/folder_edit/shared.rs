@@ -1,5 +1,7 @@
 //! Opt-in two-writer trial for existing modular bins. Draft previews never enter
 //! the other user's working project, history, or recovery journal.
+#[cfg(target_os = "macos")]
+mod mac_share;
 mod merge;
 pub(crate) mod registry;
 use crate::{EngineError, Result, Session};
@@ -74,7 +76,10 @@ impl Session {
         if name.len() > 80 || name.chars().any(char::is_control) {
             return Err(fail("invalid editor name"));
         }
-        let mut tx = Transaction::open(folder.snapshot.directory().map_err(fail)?)?;
+        let directory = folder.snapshot.directory().map_err(fail)?;
+        #[cfg(target_os = "macos")]
+        mac_share::check_route(directory)?;
+        let mut tx = Transaction::open(directory, None)?;
         let (id, file) = tx.join(name)?;
         self.shared = Some(Shared {
             path,
@@ -137,7 +142,10 @@ impl Session {
         if peer.lifetime.is_some() {
             return Err(fail("already connected"));
         }
-        let mut tx = Transaction::open(self.folder()?.snapshot.directory().map_err(fail)?)?;
+        let directory = self.folder()?.snapshot.directory().map_err(fail)?;
+        #[cfg(target_os = "macos")]
+        mac_share::check_route(directory)?;
+        let mut tx = Transaction::open(directory, None)?;
         if tx.state.lineage != peer.lineage {
             return Err(fail("the shared project at this location has changed; your draft is preserved"));
         }
@@ -155,7 +163,7 @@ impl Session {
         if peer.lifetime.is_none() {
             return Err(fail("disconnected; your draft is preserved"));
         }
-        let result = Transaction::open(self.folder()?.snapshot.directory().map_err(fail)?).and_then(|tx| {
+        let result = Transaction::open(self.folder()?.snapshot.directory().map_err(fail)?, Some((&peer.lineage, peer.id))).and_then(|tx| {
             if tx.state.lineage == peer.lineage && tx.state.peers.contains_key(&peer.id) { Ok(tx) } else { Err(fail("shared session expired")) }
         });
         if result.is_err() {

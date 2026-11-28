@@ -273,7 +273,7 @@ fn publish_visibility(folder: &Path, expected: &str, state: &mut Catalog, plan: 
     state.pending = plan.garbage.iter().cloned().collect();
     state.write(folder)?;
     #[cfg(unix)]
-    fs::File::open(folder)?.sync_all()?;
+    crate::atomic::sync_directory(folder)?;
     Ok(())
 }
 
@@ -291,7 +291,7 @@ fn apply_locked(folder: &Path, expected: &str, policy: RetentionPolicy, mut stat
             }
         }
         #[cfg(unix)]
-        fs::File::open(folder)?.sync_all()?;
+        crate::atomic::sync_directory(folder)?;
         state.pending.clear();
         state.write(folder)?;
     }

@@ -35,3 +35,13 @@ A successful run prints nine PASS lines and exits with “All nine shared-bin ca
 ## Trial scope
 
 Both writers opt in through **File → Join Shared Bin Trial**. The first selection of a clip or sequence in a bin holds that item until it is released. The trial covers names, labels, metadata, and trimming a selected sequence. Joining currently loads the modular document into memory. Two computers sharing a network volume still need separate testing for locking and connection loss.
+
+### Trying an SMB share
+
+Open the project through the mounted SMB share on both computers, including the Mac serving the files. A local path on the serving Mac and an SMB mount can grant exclusive locks on the same item independently. The trial checks for directories exported by macOS File Sharing when joining or reconnecting. Configure the share before either editor joins and keep both editors on that route throughout the session.
+
+For a disconnect rehearsal, have Alice rename a selected clip and confirm her local checkpoint while the bin shows Unsaved. Interrupt only Alice’s connection. Once Bob can claim that clip, have him save a note. Reopen in a fresh editor and verify the original name and Bob’s note. Reconnect Alice, release Bob’s selection, and have Alice reclaim the clip and save. A fresh reader should now show Alice’s name and Bob’s note together.
+
+Check offline recovery separately. After confirming a shared-session checkpoint, isolate the share and terminate Alice’s editor. Start a fresh editor with her local recovery data while the project path is unavailable. The recovered copy should contain her rename, show Unsaved, and have no project path. After reconnecting the share, verify the saved project still has its original name.
+
+In the local Mac–Ubuntu VM rehearsal on 2026-11-28, a fresh editor reopened Bob’s saved note and Alice’s later rename together. With the share offline, a fresh guest editor recovered Alice’s checkpoint as an Unsaved copy, and the original kept its saved name. Both editors used mounted SMB paths. Separate physical computers remain to be tested.

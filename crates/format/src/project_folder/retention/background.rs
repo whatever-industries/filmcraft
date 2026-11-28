@@ -169,7 +169,7 @@ fn collect_garbage(folder: &Path, revision: &str, state: &Catalog, garbage: &[St
     }
     transaction(folder, revision, state, || {
         #[cfg(unix)]
-        fs::File::open(folder)?.sync_all()?;
+        crate::atomic::sync_directory(folder)?;
         let mut done = state.clone();
         done.pending.clear();
         done.write(folder)

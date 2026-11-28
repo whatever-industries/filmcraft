@@ -33,6 +33,19 @@ fn parent_dir(path: &Path) -> PathBuf {
     }
 }
 
+fn replace_staged(staged: &Path, path: &Path) -> io::Result<()> {
+    // An SMB client can briefly retain a read handle on the old manifest
+    // after close. Retry only the atomic rename, keeping the staged bytes.
+    #[cfg(target_os = "macos")]
+    for ms in [10, 25, 50, 100, 200, 400, 800, 800] {
+        match fs::rename(staged, path) {
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            result => return result,
+        }
+    }
+    fs::rename(staged, path)
+}
+
 /// Replace `path` with `data` atomically and durably:
 /// write `data` to a temp file in the same directory, `fsync` it, rename it over `path`, then
 /// `fsync` the directory so the rename itself survives a power cut. If anything fails the temp file
@@ -56,7 +69,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
             f.write_all(data)?;
             f.sync_all()?;
         }
-        fs::rename(&tmp, path)
+        replace_staged(&tmp, path)
     })();
     if let Err(e) = r {
         let _ = fs::remove_file(&tmp);
@@ -155,9 +168,19 @@ fn stage_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> i
 
 /// Best-effort directory sync; directory handles are not uniformly readable or syncable.
 fn sync_dir(dir: &Path) {
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
+    let _ = sync_directory(dir);
+}
+
+/// Use the strongest supported directory flush. Apple's SMB client rejects
+/// F_FULLFSYNC on directory handles but implements the ordinary fsync call.
+pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
+    let handle = File::open(dir)?;
+    let result = handle.sync_all();
+    #[cfg(target_os = "macos")]
+    if matches!(&result, Err(e) if e.kind() == io::ErrorKind::Unsupported) {
+        return rustix::fs::fsync(&handle).map_err(Into::into);
     }
+    result
 }
 
 #[cfg(test)]

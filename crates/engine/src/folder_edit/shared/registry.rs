@@ -40,6 +40,12 @@ fn regular(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path)
 }
 
+// The macOS SMB client can return EIO and Linux CIFS can return EACCES
+// for a conflicting byte-range lock, even for a blocking acquisition.
+fn possible_smb_contention(error: &io::Error) -> bool {
+    (cfg!(target_os = "linux") && error.kind() == io::ErrorKind::PermissionDenied) || (cfg!(target_os = "macos") && error.raw_os_error() == Some(5))
+}
+
 pub(crate) struct Transaction {
     _guard: File,
     dir: PathBuf,
@@ -48,9 +54,18 @@ pub(crate) struct Transaction {
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 impl Transaction {
-    pub fn open(dir: &Path) -> Result<Self> {
+    pub fn open(dir: &Path, owner: Option<(&str, u64)>) -> Result<Self> {
         let guard = regular(&dir.join(".shared-editor.lock"), true).map_err(fail)?;
-        guard.lock().map_err(fail)?;
+        let start = web_time::Instant::now();
+        loop {
+            match guard.lock() {
+                Ok(()) => break,
+                Err(e) if possible_smb_contention(&e) && start.elapsed() < std::time::Duration::from_secs(2) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(fail(e)),
+            }
+        }
         let state: State = match regular(&dir.join(".shared-editors.json"), false) {
             Ok(file) => {
                 let mut bytes = Vec::new();
@@ -65,10 +80,17 @@ impl Transaction {
         };
         let mut dead = Vec::new();
         for &id in state.peers.keys() {
+            // macOS SMB allows a process to take its own lock on a second
+            // descriptor. Only other participants can probe our lifetime.
+            if owner == Some((state.lineage.as_str(), id)) {
+                continue;
+            }
             let path = dir.join(format!(".shared-editor-{id}.lock"));
             match regular(&path, false).and_then(|f| match f.try_lock() {
                 Ok(()) => Ok(true),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+                // Only a successful probe proves the peer released its lock.
+                Err(std::fs::TryLockError::Error(e)) if possible_smb_contention(&e) => Ok(false),
                 Err(std::fs::TryLockError::Error(e)) => Err(e),
             }) {
                 Ok(true) => {
