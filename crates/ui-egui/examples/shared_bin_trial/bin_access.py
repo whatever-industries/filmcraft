@@ -52,6 +52,10 @@ def verify():
         access(bob, "readOnly")
         trial.click_when_visible(alice, f"projectBin.{tab}.access")
         trial.click_when_visible(alice, f"projectBin.{tab}.access.exclusive")
+        lock = f"project.tab.{bob_tab}.lock"
+        due(lambda: any("Alice" in e["label"] for e in bob.req("ui.elements", {"prefix": lock})),
+            "showing Alice's exclusive lock on Bob's tab")
+        assert not alice.req("ui.elements", {"prefix": f"project.tab.{tab}.lock"})
         alice.cmd("clip.rename", item=23, name="Exclusive cut")
         bob.cmd("sequence.open", item=23)
         bob.cmd("project.select", items=[23, 101])
@@ -64,6 +68,7 @@ def verify():
         trial.click_when_visible(alice, f"project.tab.{tab}.close")
         trial.click_when_visible(alice, "project.closeBin.discard")
         trial.wait_closed(alice)
+        due(lambda: not bob.req("ui.elements", {"prefix": lock}), "clearing Bob's tab lock after Alice closes")
         assert str(BIN) not in peers(bob)["Alice"]["bins"]
         with trial.fresh_reader(folder) as reader:
             assert reader.cmd("metadata.get", item=23)["name"] == "Cuts sequence"

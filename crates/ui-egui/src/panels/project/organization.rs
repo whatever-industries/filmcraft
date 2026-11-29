@@ -116,9 +116,18 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                         app.ui.project_panel.collapsed_folders.insert(id);
                     }
                 }
-                let icon = if is_folder { Icon::Folder } else { Icon::Bin };
+                let local = !is_folder && app.ui.project_panel.tabs.iter().any(|tab| tab.bin == id.0);
+                let open = local || (!is_folder && app.session.remote_exclusive_writer(id).is_some());
+                let icon = if is_folder {
+                    Icon::Folder
+                } else if open {
+                    Icon::BinOpen
+                } else {
+                    Icon::Bin
+                };
                 icons::paint(&painter, Rect::from_center_size(pos2(left + 27.0, mid), vec2(14.0, 14.0)), icon, crate::panels::project_views::BIN_COLOR);
-                painter.text(pos2(left + 40.0, mid), Align2::LEFT_CENTER, &name, Tokens::ui(font), t.text);
+                let face = if open { Tokens::semibold(font) } else { Tokens::ui(font) };
+                painter.text(pos2(left + 40.0, mid), Align2::LEFT_CENTER, &name, face, t.text);
                 let type_cell = Rect::from_min_max(pos2(type_x, row.top()), row.max);
                 let details = kind_label.to_string();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -140,7 +149,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                 ui.ctx().accesskit_node_builder(r.id, |node| {
                     node.set_role(egui::accesskit::Role::TreeItem);
                     node.set_selected(is_selected);
-                    node.set_description(&details);
+                    if local {
+                        node.set_description(tlf!("Open in this editor · {details}", details));
+                    } else {
+                        node.set_description(&details);
+                    }
                     if is_folder {
                         node.set_expanded(!app.ui.project_panel.collapsed_folders.contains(&id));
                     }
@@ -200,7 +213,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                 ui.horizontal(|ui| {
                     ui.add_space(46.0 + (depth + 1) as f32 * 14.0);
                     let selected = app.session.state.project_selection.contains(&item);
-                    let result = ui.selectable_label(selected, &name);
+                    let text = egui::RichText::new(&name).font(crate::panels::project_views::item_font(app, item, font));
+                    let result = ui.selectable_label(selected, text);
+                    crate::panels::project_views::describe_item_claim(app, ui, &result, item);
                     app.auto.add_response(&format!("project.item.{}", item.0), &result, &name);
                     if result.clicked() {
                         match open_bin(app, Inst::Main, id.0, Some("openNewTab"), ui.input(|i| i.modifiers)) {

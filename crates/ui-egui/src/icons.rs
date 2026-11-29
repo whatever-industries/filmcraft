@@ -53,6 +53,7 @@ pub enum Icon {
     Mic,
     Folder,
     Bin,
+    BinOpen,
     Film,
     Sequence,
     Audio,
@@ -476,6 +477,11 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pen.rect(1.5, 3.5, 14.5, 12.5);
             pen.line(&[(5.5, 4.0), (5.5, 6.5), (10.5, 6.5), (10.5, 4.0)]);
         }
+        // The same recessed pull on the front of an extended editorial drawer.
+        BinOpen => {
+            pen.closed(&[(3.0, 2.0), (13.0, 2.0), (13.0, 5.5), (15.0, 9.0), (15.0, 14.0), (1.0, 14.0), (1.0, 9.0), (3.0, 5.5)]);
+            pen.line(&[(1.0, 9.0), (5.5, 9.0), (5.5, 11.0), (10.5, 11.0), (10.5, 9.0), (15.0, 9.0)]);
+        }
         Film => {
             pen.rect(2.0, 3.0, 14.0, 13.0);
             for y in [5.0, 8.0, 11.0] {
@@ -869,6 +875,7 @@ mod tests {
         Mic,
         Folder,
         Bin,
+        BinOpen,
         Film,
         Sequence,
         Audio,

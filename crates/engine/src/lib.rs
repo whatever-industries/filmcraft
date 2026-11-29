@@ -982,6 +982,16 @@ impl Session {
         self.project.item(id)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn shared_item_holder(&self, _: ItemId) -> Option<&str> {
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn remote_exclusive_writer(&self, _: filmcraft_project::BinId) -> Option<&str> {
+        None
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;

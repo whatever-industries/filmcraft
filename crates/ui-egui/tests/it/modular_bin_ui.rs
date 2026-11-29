@@ -661,3 +661,29 @@ fn clip_drops_require_the_visible_contents_of_an_open_bin() {
     let imported = project.items.values().find(|item| item.name == "Another take.png").unwrap();
     assert_eq!(project.root.parent_of(imported.id), Some(f.cuts));
 }
+
+#[test]
+fn project_search_reports_a_peer_claim_without_opening_the_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path());
+    let mut d = f.driver();
+    let mut bob = open(&f.path);
+    d.exec("project.joinShared", json!({"name":"Alice"}));
+    bob.execute("project.joinShared", json!({"name":"Bob"})).unwrap();
+    bob.execute("project.setBinAccess", json!({"bin":f.selects,"access":"shared"})).unwrap();
+    bob.execute("project.select", json!({"items":[f.sequence]})).unwrap();
+    d.app().session.poll_shared_preview().unwrap();
+    d.ok("ui.panel.show", json!({"panel":"Project"}));
+    d.frames(3);
+    d.click("project.search");
+    d.ok("ui.type", json!({"text":"Interview"}));
+    d.frames(3);
+    let description = |d: &Driver| d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Interview").accesskit_node().description();
+    assert_eq!(description(&d).as_deref(), Some("Selected by Bob"));
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+    bob.execute("project.setBinAccess", json!({"bin":f.selects,"access":"readOnly"})).unwrap();
+    d.app().session.poll_shared_preview().unwrap();
+    d.frames(3);
+    assert!(description(&d).is_none());
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+}

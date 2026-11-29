@@ -252,14 +252,21 @@ pub(super) struct ItemInteraction<'a> {
     allow_menu: bool,
 }
 
-pub(super) fn item_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: &mut Actions, interaction: ItemInteraction<'_>) {
-    let ItemInteraction { view: v, response: resp, item: id, kind, allow_drag: drag, allow_menu: menu } = interaction;
-    #[cfg(not(target_arch = "wasm32"))]
+pub(super) fn item_font(app: &FilmcraftApp, id: ItemId, size: f32) -> egui::FontId {
+    if app.session.shared_item_holder(id).is_some() { Tokens::semibold(size) } else { Tokens::ui(size) }
+}
+
+pub(super) fn describe_item_claim(app: &FilmcraftApp, ui: &egui::Ui, resp: &egui::Response, id: ItemId) {
     if let Some(holder) = app.session.shared_item_holder(id) {
         let message = tlf!("Selected by {holder}", holder = holder);
         resp.clone().on_hover_text(&message);
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(&message));
     }
+}
+
+pub(super) fn item_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: &mut Actions, interaction: ItemInteraction<'_>) {
+    let ItemInteraction { view: v, response: resp, item: id, kind, allow_drag: drag, allow_menu: menu } = interaction;
+    describe_item_claim(app, ui, resp, id);
     if resp.clicked() {
         let mods = click_modifiers(ui);
         let order = if mods.shift { items_in_view(app, v, &app.ui.project_search.to_ascii_lowercase()) } else { Vec::new() };
@@ -938,7 +945,7 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
             let (text_r, badges) = name_room(&badge, name_r);
             // a name cut short ends in "…" and shows in full on hover, as on the cards
             let color = if badge.offline { OFFLINE } else { t.text };
-            let g = elided_name(ui, &it.name, Tokens::ui(lc.font), color, text_r.max.x - name_r.min.x - 2.0);
+            let g = elided_name(ui, &it.name, item_font(app, id, lc.font), color, text_r.max.x - name_r.min.x - 2.0);
             let elided = g.elided;
             let at = pos2(name_r.min.x + 2.0, r.center().y - g.size().y / 2.0);
             let end = at.x + g.size().x;
@@ -1089,7 +1096,7 @@ fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &st
     let nr = Rect::from_min_max(pos2(th.min.x, th.max.y + 2.0), pos2(th.max.x - dw - 6.0, th.max.y + 20.0));
     if show_name && !rename_field(app, ui, nr, Some(id.0), None, pre) {
         ui.painter().rect_filled(Rect::from_min_size(pos2(th.min.x, ty - 5.0), vec2(8.0, 10.0)), 1.5, label_color(app, it.label, it.custom_label_color));
-        let g = elided_name(ui, &it.name, Tokens::ui(f - 0.5), if badge.offline { OFFLINE } else { t.text }, nr.max.x - th.min.x - 12.0);
+        let g = elided_name(ui, &it.name, item_font(app, id, f - 0.5), if badge.offline { OFFLINE } else { t.text }, nr.max.x - th.min.x - 12.0);
         let elided = g.elided;
         ui.painter().galley(pos2(th.min.x + 12.0, ty - g.size().y / 2.0), g, t.text);
         if elided {

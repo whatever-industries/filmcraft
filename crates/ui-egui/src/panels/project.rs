@@ -404,7 +404,9 @@ fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, strip: Rect, docked: &[u
     let mut close = None;
     for (k, label) in entries {
         let g = ui.painter().layout_no_wrap(label.clone(), Tokens::ui(11.5), t.text);
-        let w = g.size().x + if k.is_some() { 30.0 } else { 16.0 };
+        let bin = k.map(|k| app.ui.project_panel.tabs[k].bin);
+        let lock = bin.and_then(|bin| app.session.remote_exclusive_writer(BinId(bin))).map(|owner| tlf!("Read-only · Exclusive access held by {owner}", owner));
+        let w = g.size().x + if k.is_some() { 30.0 } else { 16.0 } + if lock.is_some() { 18.0 } else { 0.0 };
         let r = Rect::from_min_size(pos2(x, strip.min.y + 2.0), vec2(w, strip.height() - 4.0));
         let is_active = match (k, active) {
             (None, Inst::Main) => true,
@@ -417,8 +419,10 @@ fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, strip: Rect, docked: &[u
         ui.ctx().accesskit_node_builder(resp.id, |node| {
             node.set_role(egui::accesskit::Role::Tab);
             node.set_selected(is_active);
+            if let Some(description) = &lock {
+                node.set_description(description);
+            }
         });
-        let bin = k.map(|k| app.ui.project_panel.tabs[k].bin);
         if app.bin_views.bring_forward == Some(bin.unwrap_or(app.session.project.root.id.0)) {
             ui.scroll_to_rect(r, None);
             resp.request_focus();
@@ -429,6 +433,12 @@ fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, strip: Rect, docked: &[u
             ui.painter().rect_filled(r, 3.0, if is_active { t.pressed } else { t.hover });
         }
         ui.painter().galley(pos2(r.min.x + 8.0, r.center().y - g.size().y / 2.0), g, if is_active { t.tab_text_active } else { t.tab_text });
+        if let Some(description) = lock {
+            let icon = Rect::from_center_size(pos2(r.max.x - 31.0, r.center().y), vec2(14.0, 14.0));
+            icons::paint(ui.painter(), icon, Icon::Lock, t.danger);
+            app.auto.add(&format!("{id}.lock"), icon, &description);
+            resp.clone().on_hover_text(description);
+        }
         crate::dock::paint_widget_focus(ui.painter(), &resp, &t);
         if resp.clicked() {
             bin_views::focus(app, bin);
@@ -473,24 +483,31 @@ pub fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let bin = app.ui.project_panel.tabs[k].bin;
         let name = bin_views::label(app, bin, &name);
         let window_id = if bin_views::modular(app) { egui::Id::unique(("folder-bin-window", bin)) } else { egui::Id::unique(("bin-window", k)) };
-        let response = egui::Window::new(if root { tlf!("Project: {name}", name = app.session.project.name) } else { tlf!("Bin: {name}", name) })
-            .id(window_id)
-            .open(&mut open)
-            .default_size(vec2(520.0, 360.0))
-            .min_size(vec2(320.0, 220.0))
-            .collapsible(false)
-            .show(ctx, |ui| {
-                let r = ui.available_rect_before_wrap();
-                let r = Rect::from_min_size(r.min, vec2(r.width().max(320.0), r.height().max(220.0)));
-                ui.allocate_rect(r, Sense::hover());
-                let v = view_of(app, Inst::Tab(k));
-                app.auto.add(&format!("projectBin.{k}.window"), r, &name);
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("bin-window-body", k)));
-                child.set_clip_rect(r);
-                body(app, &mut child, r, &v, &mut actions);
-                reject_unhandled_bin_drop(app, &child, r);
-            });
+        let mut title = egui::Atoms::new(if root { tlf!("Project: {name}", name = app.session.project.name) } else { tlf!("Bin: {name}", name) });
+        let lock = app.session.remote_exclusive_writer(BinId(bin)).map(|owner| tlf!("Read-only · Exclusive access held by {owner}", owner));
+        if lock.is_some() {
+            let color = app.tokens.danger;
+            title.push_right(egui::Atom::paint(vec2(14.0, 14.0), move |ui, args| icons::paint(ui.painter(), args.rect, Icon::Lock, color)));
+        }
+        let response =
+            egui::Window::new(title).id(window_id).open(&mut open).default_size(vec2(520.0, 360.0)).min_size(vec2(320.0, 220.0)).collapsible(false).show(
+                ctx,
+                |ui| {
+                    let r = ui.available_rect_before_wrap();
+                    let r = Rect::from_min_size(r.min, vec2(r.width().max(320.0), r.height().max(220.0)));
+                    ui.allocate_rect(r, Sense::hover());
+                    let v = view_of(app, Inst::Tab(k));
+                    app.auto.add(&format!("projectBin.{k}.window"), r, &name);
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("bin-window-body", k)));
+                    child.set_clip_rect(r);
+                    body(app, &mut child, r, &v, &mut actions);
+                    reject_unhandled_bin_drop(app, &child, r);
+                },
+            );
         if let Some(window) = response {
+            if let Some(description) = &lock {
+                ctx.accesskit_node_builder(window.response.id, |node| node.set_description(description));
+            }
             if app.bin_views.bring_forward == Some(bin) {
                 ctx.move_to_top(window.response.layer_id);
                 ctx.memory_mut(|m| m.request_focus(egui::Id::unique((&format!("projectBin.{k}"), "up"))));
@@ -654,7 +671,9 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
                         continue;
                     }
                     let selected = app.session.state.project_selection.contains(id);
-                    let response = ui.selectable_label(selected, name);
+                    let text = egui::RichText::new(name).font(crate::panels::project_views::item_font(app, *id, fs));
+                    let response = ui.selectable_label(selected, text);
+                    crate::panels::project_views::describe_item_claim(app, ui, &response, *id);
                     app.auto.add_response(&format!("{pre}.item.{}", id.0), &response, name);
                     if response.clicked() || response.double_clicked() {
                         response.request_focus();

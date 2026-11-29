@@ -305,8 +305,6 @@ impl Session {
             peer.conflicts.margin &= base.settings.title_safe != self.project.settings.title_safe;
             peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id) || base.root.parent_of(*id) != self.project.root.parent_of(*id));
         }
-        peer.holders =
-            tx.state.peers.iter().filter(|(other, _)| **other != id).flat_map(|(_, p)| p.selected.iter().map(|item| (*item, p.name.clone()))).collect();
         peer.visible = visible;
         self.cache_bin_access(&tx.state.peers)
     }

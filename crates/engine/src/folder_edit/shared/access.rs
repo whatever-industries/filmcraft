@@ -105,8 +105,10 @@ impl Session {
     pub(super) fn cache_bin_access(&mut self, peers: &BTreeMap<u64, Peer>) -> Result<()> {
         let shared = self.shared_mut()?;
         shared.bin_access.clone_from(&peers[&shared.id].bins);
+        shared.holders.clear();
         shared.bin_writers.clear();
         for peer in peers.values() {
+            shared.holders.extend(peer.selected.iter().map(|item| (*item, peer.name.clone())));
             for (&bin, &access) in &peer.bins {
                 if access != Access::ReadOnly {
                     shared.bin_writers.entry(bin).or_default().push((access, peer.name.clone()));
@@ -114,6 +116,15 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The other editor holding the whole bin. A shared writer or reader does not lock its tab.
+    pub fn remote_exclusive_writer(&self, bin: BinId) -> Option<&str> {
+        let peer = self.shared.as_ref()?;
+        if peer.bin_access.get(&bin) == Some(&Access::Exclusive) {
+            return None;
+        }
+        peer.bin_writers.get(&bin)?.iter().find(|(access, _)| *access == Access::Exclusive).map(|(_, name)| name.as_str())
     }
 
     /// Latest polled registry state for rendering. Commands always revalidate under the lock.
