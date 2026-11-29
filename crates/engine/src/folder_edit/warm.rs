@@ -202,6 +202,7 @@ impl Session {
         let Some(w) = &self.warm_folder else { return Ok(()) };
         if w.bin_list {
             match id {
+                "project.closeSharedBin" if self.shared_session_connected() => return Ok(()),
                 "file.open"
                 | "file.openSharedBinList"
                 | "project.joinShared"

@@ -10,7 +10,7 @@ import time
 
 import feature_reels as feature
 import run as trial
-from cross_drive_recovery import editor, trim
+from cross_drive_recovery import editor, reel_state, trim
 
 
 PLACEMENT = 8  # Leave ample playback lead-in for an independent Save on a busy Mac.
@@ -162,15 +162,71 @@ def run(source, speed):
         print("PASS same sequence reopened with both trims; eleven unrelated reel records unchanged and unread by either editor", flush=True)
 
 
+def discard_after_handoff(source):
+    path, _, ids, clip, _, original = prepare(source)
+    reel = ids[0]
+    assert original // trial.FRAME_TICKS == 47
+    _, initial = feature.published(path)
+    keys = {initial[i]: i for i in ids}
+    with ExitStack() as stack:
+        bob = editor(stack, "Bob", path, reel)
+        bin_id = feature.reels_bin(bob.cmd("project.inspect")["root"])["id"]
+        view = bob.cmd("projectPanel.openBin", bin=bin_id, how="tab")
+        bob.cmd("project.deselectAll")
+        alice = editor(stack, "Alice", path, reel)
+        trim(alice, clip, 1)
+        alice.cmd("file.save")
+        head, saved = feature.published(path)
+        assert {i for i in ids if saved[i] != initial[i]} == {reel}
+        keys[saved[reel]] = reel
+        alice_duration = original - trial.FRAME_TICKS
+        assert duration(alice, reel) == alice_duration
+        alice_cut = reel_state(alice, reel)[0]
+        due(lambda: duration(bob, reel) == alice_duration, "Bob receiving Alice’s saved trim")
+        alice.cmd("project.deselectAll")
+        bob.cmd("project.select", items=[reel])
+        trim(bob, clip, 1)
+        assert duration(bob, reel) == alice_duration - trial.FRAME_TICKS
+        assert bob.cmd("project.binStatus")["dirtyBins"] == [bin_id]
+        print("Bob holds the 45-frame draft; Alice’s saved placement is 46 frames.", flush=True)
+
+        trial.click_when_visible(bob, f"project.tab.{view['tab']}.close")
+        trial.click_when_visible(bob, "project.closeBin.discard")
+        due(lambda: not trial.bin_is_open(bob, bin_id), "Reels closing after Discard")
+        assert reel not in bob.cmd("state.inspect")["open_sequences"]
+        assert not bob.cmd("project.binStatus")["dirtyBins"]
+        peers = bob.cmd("project.sharedStatus")["peers"].values()
+        assert all(reel not in p["selected"] for p in peers)
+        assert feature.published(path) == (head, saved)
+
+        bob.cmd("projectPanel.openBin", bin=bin_id, how="tab")
+        bob.cmd("sequence.open", item=reel)
+        with trial.fresh_reader(path.parent) as fresh:
+            fresh.cmd("sequence.open", item=reel)
+            for app in (bob, fresh):
+                assert duration(app, reel) == alice_duration
+                assert reel_state(app, reel)[0] == alice_cut
+        print("PASS Bob and a fresh editor reopened Alice’s 46-frame cut after Discard; the saved revision is unchanged.", flush=True)
+        for app in (alice, bob):
+            assert app.cmd("project.sharedStatus")["residentSequences"] == [reel]
+            assert feature.read_set(app, keys) == {reel}
+        print("PASS Alice and Bob each read and loaded only Reel 01 of twelve.", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
+    parser.add_argument("--discard-only", action="store_true", help="run only the close-and-discard handoff")
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable Python assertions")
     trial.binary_dir = Path(os.environ.get("CARGO_TARGET_DIR", trial.REPO / "target")).resolve() / "debug"
     os.environ["RUST_LOG"] = "warn,filmcraft_format::record_reads=trace"
-    for speed in (1.0, 0.04):
-        with tempfile.TemporaryDirectory(prefix="filmcraft-handoff-") as temp:
-            trial.root = Path(temp).resolve()
-            run(args.fixture.resolve(), speed)
+    if not args.discard_only:
+        for speed in (1.0, 0.04):
+            with tempfile.TemporaryDirectory(prefix="filmcraft-handoff-") as temp:
+                trial.root = Path(temp).resolve()
+                run(args.fixture.resolve(), speed)
+    with tempfile.TemporaryDirectory(prefix="filmcraft-handoff-discard-") as temp:
+        trial.root = Path(temp).resolve()
+        discard_after_handoff(args.fixture.resolve())

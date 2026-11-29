@@ -112,14 +112,29 @@ impl Session {
         let mut tx = self.shared_transaction()?;
         self.refresh_shared_head()?;
         let actor = self.shared_ref()?.id;
-        let bin = super::super::bin_id(params, &self.folder()?.project, &self.project)?;
+        let saved = self.editing_folder.as_ref().map_or(&self.project, |folder| &folder.project);
+        let bin = super::super::bin_id(params, saved, &self.project)?;
         match params["decision"].as_str() {
+            Some("save") if self.shared_bin_list() => {
+                if self.shared_ref()?.reacquire.iter().any(|id| self.project.root.parent_of(*id) == Some(bin)) {
+                    return Err(fail("select your edited reel again before saving"));
+                }
+                self.save_warm(Some(bin))?;
+            }
             Some("save") => {
                 let candidate = self.reviewed_project(params, &tx.state.peers[&actor].selected, Some(bin))?;
                 self.save_bin_candidate(params, candidate)?;
             }
             Some("discard") => {
                 self.discard_bin(params)?;
+                if let Some(folder) = self.warm_folder.as_mut().filter(|folder| folder.bin_list)
+                    && let Some((owner, item)) = &folder.edited_item
+                    && *owner == bin
+                {
+                    let id = item.id;
+                    folder.edited_item = None;
+                    self.shared_mut()?.reacquire.remove(&id);
+                }
             }
             Some("clean") if !self.dirty_folder_bins().contains(&bin) && !self.bin_needs_cleanup(bin) => {}
             Some("clean") => return Err(fail("choose Save or Discard before closing this bin")),
