@@ -62,11 +62,7 @@ impl egui::DroppedFile for OsFile {
 /// then one frame carries the dropped file. The file is cleared afterwards, as egui only reports it once.
 fn drop_on_row(h: &mut Harness<'static, FilmcraftApp>, row_control: &str, path: &Path) {
     let at = point_on_row(h, row_control);
-    pointer_to(h, at);
-    h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.to_path_buf())));
-    step(h);
-    h.input_mut().dropped_files.clear();
-    step(h);
+    drop_at(h, at, path);
 }
 
 /// (video clips, audio clips) on the active sequence.
@@ -223,7 +219,7 @@ fn float_panel(h: &mut Harness<'static, FilmcraftApp>, panel: &str, rect: [f32; 
     }
 }
 
-fn drop_at(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2, path: &Path) {
+pub(super) fn drop_at(h: &mut Harness<'static, FilmcraftApp>, pos: egui::Pos2, path: &Path) {
     pointer_to(h, pos);
     h.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(path.to_path_buf())));
     step(h);

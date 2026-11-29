@@ -529,3 +529,135 @@ fn first_close_of_a_new_bin_publishes_its_folder_without_a_sibling_edit() {
     assert!(!disk.project.directory().folders.contains_key(&BinId(unused.as_u64().unwrap())));
     assert!(d.app().session.is_dirty());
 }
+
+#[test]
+fn project_search_finds_a_cut_in_a_closed_bin_without_opening_other_reels() {
+    for shared_listing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Folder::create(dir.path());
+        let mut d = f.driver();
+        if shared_listing {
+            let standard = dir.path().join("With view.fcproj");
+            d.exec("file.saveAs", json!({"path":standard}));
+            let folder = dir.path().join("Indexed");
+            filmcraft_format::project_folder::pack(&standard, &folder, filmcraft_format::atomic_write_new).unwrap();
+            d.exec("file.openSharedBinList", json!({"path":folder.join("project.fcmod")}));
+        }
+        d.ok("ui.panel.show", json!({"panel":"Project"}));
+        d.frames(3);
+        let root = d.app().session.project.root.id;
+        d.click(&format!("project.folder.{}.toggle", root.0));
+        d.click("project.search");
+        d.ok("ui.type", json!({"text":"VIEW inter"}));
+        d.frames(3);
+        let hit = format!("project.item.{}", f.sequence.0);
+        assert!(d.element(&hit).is_some());
+        assert!(d.element(&format!("project.bin.{}", f.cuts.0)).is_none());
+        assert!(d.app().ui.project_panel.tabs.is_empty());
+        if shared_listing {
+            assert!(d.app().session.project.item(f.sequence).is_none());
+            assert!(d.app().session.project.item(f.master).is_none());
+        }
+        d.click(&hit);
+        d.frames(3);
+        assert_eq!(d.app().ui.project_panel.tabs[0].bin, f.selects.0);
+        assert!(d.element(&format!("projectBin.0.item.{}", f.sequence.0)).is_some());
+        assert_eq!(d.app().session.state.project_selection, vec![f.sequence]);
+        if shared_listing {
+            assert!(d.app().session.project.item(f.master).is_none());
+        }
+        d.click("project.tab.project");
+        d.click("project.search");
+        d.ok("ui.menu.invoke", json!({"id":"edit.selectAll"}));
+        d.ok("ui.key", json!({"key":"Backspace"}));
+        d.frames(3);
+        assert!(d.app().ui.project_search.is_empty());
+        assert!(d.element(&format!("project.bin.{}", f.cuts.0)).is_none());
+    }
+}
+
+#[test]
+fn clip_drops_require_the_visible_contents_of_an_open_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path());
+    let mut d = f.driver();
+    let still = dir.path().join("Drop target.png");
+    image::RgbaImage::new(16, 16).save(&still).unwrap();
+    d.ok("ui.panel.show", json!({"panel":"Project"}));
+    d.frames(3);
+    let root = d.app().session.project.root.id;
+    let center = |[x, y, w, h]: [f32; 4]| egui::pos2(x + w / 2.0, y + h / 2.0);
+    let folder = center(d.element(&format!("project.folder.{}", root.0)).unwrap());
+    let bin = center(d.element(&format!("project.bin.{}", f.cuts.0)).unwrap());
+    let [x, y, w, h] = d.element("panel.Project").unwrap();
+    let empty = egui::pos2(x + w / 2.0, y + h - 45.0);
+    let dismiss = |d: &mut Driver| {
+        d.frames(3);
+        let alert = d.harness.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "Drop clips inside an open bin");
+        assert_eq!(alert.accesskit_node().description().as_deref(), Some("Open the destination bin, then drop the clips inside it."));
+        assert!(d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "OK").is_focused());
+        d.ok("ui.key", json!({"key":"Enter"}));
+        d.frames(3);
+        assert!(d.element("project.binDrop.ok").is_none());
+    };
+    let before = d.app().session.project.clone();
+    for target in [folder, empty, bin] {
+        super::timeline_drop_ui::drop_at(&mut d.harness, target, &still);
+        dismiss(&mut d);
+        assert_eq!(d.app().session.project, before);
+        assert_eq!(d.app().session.log.entries.back().unwrap().message, "Open the destination bin, then drop the clips inside it.");
+    }
+    invoke(&mut d, "openBin", json!({"bin":f.cuts,"how":"tab"}));
+    let search = center(d.element("projectBin.0.search").unwrap());
+    super::timeline_drop_ui::drop_at(&mut d.harness, search, &still);
+    dismiss(&mut d);
+    assert_eq!(d.app().session.project, before);
+    let inside = center(d.element(&format!("project.binContents.{}", f.cuts.0)).unwrap());
+    super::timeline_drop_ui::drop_at(&mut d.harness, inside, &still);
+    assert!(d.element("project.binDrop.ok").is_none());
+    let project = &d.app().session.project;
+    let item = project.items.values().find(|item| item.name == "Drop target.png").unwrap();
+    let item = item.id;
+    assert_eq!(project.root.parent_of(item), Some(f.cuts));
+
+    d.exec("source.open", json!({"item":item}));
+    d.ok("ui.panel.show", json!({"panel":"Source"}));
+    d.frames(3);
+    let drag = |d: &mut Driver, target: Value| {
+        d.ok("ui.drag", json!({"from":{"id":"source.drag.video"},"to":target,"steps":16}));
+        d.frames(3);
+    };
+    d.click("project.tab.project");
+    let dest = json!({"id":format!("project.bin.{}", f.selects.0)});
+    for target in [json!({"x":folder.x,"y":folder.y}), json!({"x":empty.x,"y":empty.y}), dest.clone()] {
+        drag(&mut d, target);
+        dismiss(&mut d);
+        assert_eq!(d.app().session.project.root.parent_of(item), Some(f.cuts));
+        assert!(d.app().session.log.entries.iter().rev().any(|e| e.message == "Open the destination bin, then drop the clips inside it."));
+    }
+    invoke(&mut d, "openBin", json!({"bin":f.selects,"how":"tab"}));
+    d.click("project.tab.project");
+    let before = d.app().session.project.clone();
+    let row = center(d.element(&format!("project.bin.{}", f.selects.0)).unwrap());
+    let second = dir.path().join("Another take.png");
+    fs::copy(&still, &second).unwrap();
+    super::timeline_drop_ui::drop_at(&mut d.harness, row, &second);
+    dismiss(&mut d);
+    let tab = center(d.element("project.tab.1").unwrap());
+    super::timeline_drop_ui::drop_at(&mut d.harness, tab, &second);
+    dismiss(&mut d);
+    drag(&mut d, dest);
+    dismiss(&mut d);
+    assert_eq!(d.app().session.project, before);
+    d.click("project.tab.1");
+    drag(&mut d, json!({"id":format!("project.binContents.{}",f.selects.0)}));
+    assert_eq!(d.app().session.project.root.parent_of(item), Some(f.selects));
+
+    invoke(&mut d, "openBin", json!({"bin":f.cuts,"how":"window"}));
+    let contents = center(d.element(&format!("project.binContents.{}", f.cuts.0)).unwrap());
+    super::timeline_drop_ui::drop_at(&mut d.harness, contents, &second);
+    assert!(d.element("project.binDrop.ok").is_none());
+    let project = &d.app().session.project;
+    let imported = project.items.values().find(|item| item.name == "Another take.png").unwrap();
+    assert_eq!(project.root.parent_of(imported.id), Some(f.cuts));
+}

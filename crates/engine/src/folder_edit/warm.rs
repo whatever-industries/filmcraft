@@ -196,6 +196,11 @@ impl Session {
         self.warm_folder.as_ref().is_some_and(|w| w.bin_list)
     }
 
+    /// Read a deferred item's indexed name without opening its bin or loading its timeline.
+    pub fn indexed_item_name(&self, id: ItemId) -> Option<&str> {
+        self.warm_folder.as_ref()?.index.labels.get(&id).map(|label| label.name.as_str())
+    }
+
     pub fn bin_listing_name(&self, id: ItemId) -> Option<&str> {
         self.warm_folder.as_ref().filter(|w| w.bin_list)?.index.labels.get(&id).map(|label| label.name.as_str())
     }

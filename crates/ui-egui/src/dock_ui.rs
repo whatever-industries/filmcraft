@@ -688,8 +688,11 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         // The Timeline is FilmCraft's document view: Tab and the edit chords stay in egui for it.
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
+            if viewport == egui::ViewportId::ROOT && self.app.session.folder_revision().is_some() {
+                self.app.auto.add_response("timeline.fileDropArea", &child.response().with_new_rect(child.clip_rect()), panel.title());
+            }
             if viewport != egui::ViewportId::ROOT {
-                self.app.native_timeline_file_drop(&child, rect);
+                self.app.native_file_drop(&child, rect, crate::FileDropTarget::Timeline);
             }
         }
         panels::show(self.app, &mut child, *panel, rect);

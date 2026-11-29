@@ -2,12 +2,46 @@
 //! the same single-view lifecycle as opening it from project search.
 use super::{Actions, FilmcraftApp, Inst, ProjectDialog, open_bin};
 use crate::icons::{self, Icon};
+use crate::panels::project_views::name_matches;
 use crate::theme::Tokens;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
-use filmcraft_project::{BinId, DirectoryEntry};
+use filmcraft_project::{BinEntry, BinId, DirectoryEntry, ItemId};
 use serde_json::json;
 
-pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Actions) {
+fn matching_items(app: &FilmcraftApp, bin: BinId, filter: &str) -> Vec<(ItemId, String)> {
+    if filter.is_empty() {
+        return Vec::new();
+    }
+    let Some(bin) = app.session.project.root.find_bin(bin) else { return Vec::new() };
+    bin.children
+        .iter()
+        .filter_map(|entry| {
+            let BinEntry::Item(id) = entry else { return None };
+            let name = match app.session.shared_preview_item(*id) {
+                Some(item) if filmcraft_engine::project_panel::listed(&app.session.project, item) => &item.name,
+                #[cfg(not(target_arch = "wasm32"))]
+                None => app.session.indexed_item_name(*id)?,
+                _ => return None,
+            };
+            name_matches(name, filter).then(|| (*id, name.to_owned()))
+        })
+        .collect()
+}
+
+pub(super) fn visible_items(app: &FilmcraftApp, filter: &str) -> Vec<ItemId> {
+    let directory = app.session.project.directory();
+    let mut pending = vec![DirectoryEntry::Folder(directory.root)];
+    let mut found = Vec::new();
+    while let Some(entry) = pending.pop() {
+        match entry {
+            DirectoryEntry::Folder(id) => pending.extend(directory.folders[&id].children.iter().rev().copied()),
+            DirectoryEntry::Bin(id) => found.extend(matching_items(app, id, filter).into_iter().map(|(id, _)| id)),
+        }
+    }
+    found
+}
+
+pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Actions, filter: &str) {
     let directory = app.session.project.directory().into_owned();
     let selected = app.ui.project_panel.folder.filter(|id| directory.folders.contains_key(id)).unwrap_or(directory.root);
     let t = app.tokens;
@@ -20,9 +54,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
         ui.painter().text(pos2(x, header.center().y), Align2::LEFT_CENTER, label, Tokens::ui(font - 0.5), t.text_dim);
     }
     ui.painter().line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, t.separator));
-    let footer_height = super::FOOTER_H + ui.spacing().item_spacing.y * 2.0;
-    let list_height = (ui.available_height() - footer_height).max(0.0);
-    egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut alternate = false;
         let mut pending = vec![(DirectoryEntry::Folder(directory.root), 0)];
@@ -30,7 +62,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
             let (id, name, is_folder) = match entry {
                 DirectoryEntry::Folder(id) => {
                     let Some(f) = directory.folders.get(&id) else { continue };
-                    if !app.ui.project_panel.collapsed_folders.contains(&id) {
+                    if !filter.is_empty() || !app.ui.project_panel.collapsed_folders.contains(&id) {
                         pending.extend(f.children.iter().rev().map(|e| (*e, depth + 1)));
                     }
                     (id, f.name.clone(), true)
@@ -40,6 +72,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     (id, b.name.clone(), false)
                 }
             };
+            let hits = if is_folder { Vec::new() } else { matching_items(app, id, filter) };
+            if !filter.is_empty() && hits.is_empty() && !name_matches(&name, filter) {
+                continue;
+            }
             let kind_label = if is_folder { tl!("Folder") } else { tl!("Bin") };
             let kind = if is_folder { "folder" } else { "bin" };
             ui.push_id((kind, id.0), |ui| {
@@ -61,7 +97,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                 let left = row.left() + 6.0 + depth as f32 * 14.0;
                 let names = Rect::from_min_max(row.min, pos2(type_x - 4.0, row.bottom())).intersect(ui.clip_rect());
                 let painter = ui.painter().with_clip_rect(names);
-                if is_folder {
+                if is_folder && filter.is_empty() {
                     let closed = app.ui.project_panel.collapsed_folders.contains(&id);
                     let label = if closed { tlf!("Expand {name}", name) } else { tlf!("Collapse {name}", name) };
                     let hit = Rect::from_center_size(pos2(left + 8.0, mid), vec2(20.0, row_height)).intersect(names);
@@ -84,9 +120,6 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                 icons::paint(&painter, Rect::from_center_size(pos2(left + 27.0, mid), vec2(14.0, 14.0)), icon, crate::panels::project_views::BIN_COLOR);
                 painter.text(pos2(left + 40.0, mid), Align2::LEFT_CENTER, &name, Tokens::ui(font), t.text);
                 let type_cell = Rect::from_min_max(pos2(type_x, row.top()), row.max);
-                if !is_folder {
-                    crate::panels::project_views::accept_bin_drop(app, ui, row, id.0, actions);
-                }
                 let details = kind_label.to_string();
                 #[cfg(not(target_arch = "wasm32"))]
                 let details = if !is_folder && let Some((state, _, writers)) = app.session.shared_bin_access(id) {
@@ -113,17 +146,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     }
                 });
                 crate::dock::paint_widget_focus(ui.painter(), &r, &t);
-                app.auto.add_response(&format!("project.{kind}.{}", id.0), &r, &name);
-                if is_folder
-                    && ui.rect_contains_pointer(r.rect)
-                    && ui.input(|i| i.pointer.any_released())
-                    && let Some(item) = crate::panels::dragged_project_item(ui)
-                {
-                    let selection = &app.session.state.project_selection;
-                    let items = if selection.contains(&item) { selection.clone() } else { vec![item] };
-                    crate::panels::clear_drag(ui);
-                    app.ui.project_panel.dialog =
-                        Some(ProjectDialog::ChooseBin { command: "project.moveToBin".into(), params: json!({"items":items}), parent: id, name: String::new() });
+                if r.interact_rect.is_positive() {
+                    app.auto.add_response(&format!("project.{kind}.{}", id.0), &r.clone().with_new_rect(r.interact_rect), &name);
                 }
                 r.dnd_set_drag_payload(entry);
                 if is_folder && let Some(moving) = r.dnd_release_payload::<DirectoryEntry>() {
@@ -134,8 +158,20 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     if is_folder {
                         super::bin_views::focus(app, None);
                         app.ui.project_panel.folder = Some(id);
-                    } else if let Err(e) = open_bin(app, Inst::Main, id.0, Some("openNewTab"), ui.input(|i| i.modifiers)) {
-                        app.ui.status = e;
+                        if !filter.is_empty() {
+                            let mut ancestor = entry;
+                            app.ui.project_panel.collapsed_folders.remove(&id);
+                            while let Some(parent) = directory.parent(ancestor) {
+                                app.ui.project_panel.collapsed_folders.remove(&parent);
+                                ancestor = DirectoryEntry::Folder(parent);
+                            }
+                            app.ui.project_search.clear();
+                        }
+                    } else {
+                        match open_bin(app, Inst::Main, id.0, Some("openNewTab"), ui.input(|i| i.modifiers)) {
+                            Ok(_) => app.ui.project_search.clear(),
+                            Err(error) => app.ui.status = error,
+                        }
                     }
                 }
                 if entry != DirectoryEntry::Folder(directory.root) {
@@ -160,8 +196,28 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     });
                 }
             });
+            for (item, name) in hits {
+                ui.horizontal(|ui| {
+                    ui.add_space(46.0 + (depth + 1) as f32 * 14.0);
+                    let selected = app.session.state.project_selection.contains(&item);
+                    let result = ui.selectable_label(selected, &name);
+                    app.auto.add_response(&format!("project.item.{}", item.0), &result, &name);
+                    if result.clicked() {
+                        match open_bin(app, Inst::Main, id.0, Some("openNewTab"), ui.input(|i| i.modifiers)) {
+                            Ok(_) => {
+                                actions.push(("project.select".into(), json!({"items":[item]})));
+                            }
+                            Err(error) => app.ui.status = error,
+                        }
+                    }
+                });
+            }
         }
     });
+}
+
+pub(super) fn footer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let selected = selected_folder(app);
     ui.separator();
     ui.horizontal(|ui| {
         ui.add_space(6.0);
@@ -173,7 +229,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
             }
         }
         if ui.add(egui::Button::new(tl!("Rename Folder")).frame(false)).clicked()
-            && let Some(folder) = directory.folders.get(&selected)
+            && let Some(folder) = app.session.project.directory().folders.get(&selected)
         {
             app.ui.project_panel.dialog =
                 Some(ProjectDialog::DirectoryName { command: "project.renameFolder".into(), parent: selected, name: folder.name.clone() });

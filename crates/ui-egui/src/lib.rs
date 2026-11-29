@@ -201,8 +201,15 @@ pub enum ControlNotice {
     Bind { port: u16, error: String },
 }
 
-/// A file drop claimed by a native Timeline viewport, ready for the next root input pass.
-struct NativeTimelineDrop {
+#[derive(Clone, Copy)]
+pub(crate) enum FileDropTarget {
+    Bin(filmcraft_project::BinId),
+    Timeline,
+}
+
+/// A file drop claimed by a native Timeline or bin viewport, ready for the next root input pass.
+struct NativeFileDrop {
+    target: FileDropTarget,
     paths: Vec<String>,
     point: egui::Pos2,
     viewport: egui::ViewportId,
@@ -388,9 +395,9 @@ pub struct FilmcraftApp {
     /// Files dropped on the dock's floating windows last frame; the dock area reports them after
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft_ui::runtime::drag::OsFile>,
-    /// Files the native Timeline accepted in its own viewport. Import only in root input
+    /// Files a native Timeline or bin accepted in its own viewport. Import only in root input
     /// handling, before any dock body draws: an import can open a different project.
-    native_timeline_drops: VecDeque<NativeTimelineDrop>,
+    native_file_drops: VecDeque<NativeFileDrop>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
     pub fps: f32,
     last_time: f64,

@@ -337,8 +337,12 @@ fn remove_tab(app: &mut FilmcraftApp, k: usize) {
 
 /// Items of a panel instance in display order (keyboard navigation, Select All).
 pub fn visible_items(app: &FilmcraftApp, inst: Inst) -> Vec<ItemId> {
+    let filter = app.ui.project_search.to_ascii_lowercase();
+    if bin_views::modular(app) && inst == Inst::Main {
+        return organization::visible_items(app, &filter);
+    }
     let v = view_of(app, inst);
-    crate::panels::project_views::items_in_view(app, &v, &app.ui.project_search.to_ascii_lowercase())
+    crate::panels::project_views::items_in_view(app, &v, &filter)
 }
 
 /// The command Select All (Cmd+A) runs with the Project panel focused: the items of the shown
@@ -360,6 +364,7 @@ pub fn select_all_command(app: &FilmcraftApp) -> (String, Value) {
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut actions: Actions = Vec::new();
+    let panel_rect = rect;
     let mut rect = rect;
     // bin tabs docked in the Project panel
     let docked: Vec<usize> = app.ui.project_panel.tabs.iter().enumerate().filter(|(_, t)| !t.floating).map(|(k, _)| k).collect();
@@ -381,6 +386,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let inst = shown_inst(app);
     let v = view_of(app, inst);
     body(app, ui, rect, &v, &mut actions);
+    reject_unhandled_bin_drop(app, ui, panel_rect);
     run(app, ui.ctx(), actions);
 }
 
@@ -482,6 +488,7 @@ pub fn floating(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("bin-window-body", k)));
                 child.set_clip_rect(r);
                 body(app, &mut child, r, &v, &mut actions);
+                reject_unhandled_bin_drop(app, &child, r);
             });
         if let Some(window) = response {
             if app.bin_views.bring_forward == Some(bin) {
@@ -511,19 +518,22 @@ fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Actions) {
     }
 }
 
+fn reject_unhandled_bin_drop(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect) {
+    if bin_views::modular(app) && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_released()) && crate::panels::dragged_project_item(ui).is_some()
+    {
+        crate::panels::project_views::reject_item_drop(app, ui);
+    }
+}
+
 /// One panel instance: breadcrumb, search, Preview Area, the view, footer.
 fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions: &mut Actions) {
-    if bin_views::modular(app) && v.inst == Inst::Main {
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("project-folders"));
-        organization::show(app, &mut child, actions);
-        return;
-    }
+    let directory = bin_views::modular(app) && v.inst == Inst::Main;
     #[cfg(not(target_arch = "wasm32"))]
-    let rect = bin_views::access_bar(app, ui, rect, v, actions);
+    let rect = if directory { rect } else { bin_views::access_bar(app, ui, rect, v, actions) };
     let t = app.tokens;
     let pre = v.prefix.clone();
     if bin_views::modular(app) && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
-        bin_views::focus(app, Some(v.bin.0));
+        bin_views::focus(app, (!directory).then_some(v.bin.0));
     }
     // breadcrumb: up one level, project file and bin path
     let head = Rect::from_min_size(rect.min + vec2(8.0, 2.0), vec2(rect.width() - 16.0, HEADER_H - 2.0));
@@ -541,7 +551,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
     }
     up_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Up one level")));
     crate::dock::paint_widget_focus(ui.painter(), &up_resp, &t);
-    let can_up = v.bin != top || bin_views::modular(app);
+    let can_up = if directory { organization::selected_folder(app) != root_id } else { v.bin != top || bin_views::modular(app) };
     // a bordered button while there is a level to go up to, so it reads as clickable
     if can_up {
         ui.painter().rect_filled(up, 3.0, if up_resp.hovered() { t.hover } else { t.field_bg });
@@ -551,14 +561,23 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
     if up_resp.clicked() && can_up {
         go_up(app, v);
     }
-    let mut crumb = format!("{}.fcproj", app.session.project.name);
+    let extension = if bin_views::modular(app) { "fcmod" } else { "fcproj" };
+    let mut crumb = format!("{}.{extension}", app.session.project.name);
     let path = if bin_views::modular(app) {
         let dir = app.session.project.directory();
         let mut path = Vec::new();
-        let mut entry = filmcraft_project::DirectoryEntry::Bin(v.bin);
-        if let Some(b) = app.session.project.root.find_bin(v.bin) {
-            path.push(b.name.clone());
-        }
+        let mut entry = if directory {
+            let folder = organization::selected_folder(app);
+            if folder != dir.root {
+                path.push(dir.folders[&folder].name.clone());
+            }
+            filmcraft_project::DirectoryEntry::Folder(folder)
+        } else {
+            if let Some(b) = app.session.project.root.find_bin(v.bin) {
+                path.push(b.name.clone());
+            }
+            filmcraft_project::DirectoryEntry::Bin(v.bin)
+        };
         while let Some(parent) = dir.parent(entry) {
             if parent == dir.root {
                 break;
@@ -616,14 +635,22 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
     ui.painter().rect_filled(content, 4.0, t.panel_bg.gamma_multiply(0.92));
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt((&pre, "content")));
     cui.set_clip_rect(content.intersect(ui.clip_rect()));
+    if directory {
+        organization::show(app, &mut cui, actions, &filter);
+        let bar = Rect::from_min_max(pos2(rect.min.x, rect.max.y - FOOTER_H), rect.max);
+        let mut toolbar = ui.new_child(egui::UiBuilder::new().max_rect(bar).id_salt("directory-actions"));
+        organization::footer(app, &mut toolbar);
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if app.session.shared_bin_list() {
+        crate::panels::project_views::bin_contents_drop(app, &cui, content, v, actions);
         egui::ScrollArea::vertical().show(&mut cui, |ui| {
             if let Some(bin) = app.session.project.root.find_bin(v.bin) {
                 for entry in &bin.children {
                     let filmcraft_project::BinEntry::Item(id) = entry else { continue };
                     let Some(name) = app.session.bin_listing_name(*id) else { continue };
-                    if !name.to_lowercase().contains(&filter) {
+                    if !crate::panels::project_views::name_matches(name, &filter) {
                         continue;
                     }
                     let selected = app.session.state.project_selection.contains(id);

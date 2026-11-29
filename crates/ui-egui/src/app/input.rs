@@ -21,11 +21,11 @@ impl FilmcraftApp {
         // Give each queued native point a paint pass of its own so it cannot overwrite
         // a placement from an ordinary drop handled earlier in this pass.
         if self.pending_timeline_drop.is_none()
-            && let Some(drop) = self.native_timeline_drops.pop_front()
+            && let Some(drop) = self.native_file_drops.pop_front()
         {
-            self.import_paths(ctx, drop.paths, Some((drop.point, drop.viewport)));
+            self.import_paths(ctx, drop.paths, Some((drop.point, drop.viewport)), Some(drop.target));
         }
-        if !self.native_timeline_drops.is_empty() {
+        if !self.native_file_drops.is_empty() {
             ctx.request_repaint();
         }
         // The dock's window fallback reports drops not handled by the native Timeline's
@@ -33,22 +33,23 @@ impl FilmcraftApp {
         let window_files: Vec<String> =
             std::mem::take(&mut self.window_files).into_iter().filter_map(|file| file.path).map(|path| path.to_string_lossy().to_string()).collect();
         if !window_files.is_empty() {
-            self.import_paths(ctx, window_files, None);
+            self.import_paths(ctx, window_files, None, None);
         }
     }
 
-    /// Take a drop over the Timeline while its own OS window is drawing. The dock's
+    /// Take a drop in its native panel while that OS window is drawing. The dock's
     /// window fallback receives only files no more-specific target took.
-    pub(crate) fn native_timeline_file_drop(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+    pub(crate) fn native_file_drop(&mut self, ui: &egui::Ui, rect: egui::Rect, target: crate::FileDropTarget) {
         use craft_behavior::DropOperation;
         use craft_ui::runtime::drag::{DropMark, DropTarget, DropZone, OsFiles, zone_target};
         use craft_ui::runtime::windows::WindowHost;
 
-        if !self.session.prefs.timeline.drop_import_to_timeline || !ui.is_enabled() {
+        let timeline = matches!(target, crate::FileDropTarget::Timeline);
+        if (timeline && !self.session.prefs.timeline.drop_import_to_timeline) || !ui.is_enabled() {
             return;
         }
-        struct TimelineFiles(egui::Rect);
-        impl DropTarget<OsFiles> for TimelineFiles {
+        struct PanelFiles(egui::Rect);
+        impl DropTarget<OsFiles> for PanelFiles {
             type Drop = (Vec<String>, egui::Pos2);
 
             fn accept(&self, files: &OsFiles, at: egui::Pos2, _: DropOperation) -> Option<Self::Drop> {
@@ -66,13 +67,13 @@ impl FilmcraftApp {
         let ctx = ui.ctx();
         let viewport = ctx.viewport_id();
         let hovering = ui.input(|input| input.raw.hovered_files.len());
-        if hovering > 0 {
+        if timeline && hovering > 0 {
             let pointer = WindowHost::of(ctx).pointer_in(viewport).or_else(|| ui.input(|i| i.pointer.latest_pos()));
             self.file_drag_hover = pointer.filter(|pos| rect.contains(*pos)).map(|pos| (hovering, pos, viewport));
         }
-        if let Some((paths, pos)) = zone_target(ui, ui.scope_id().with("native-timeline-files"), DropZone::new(ui.layer_id(), rect), &TimelineFiles(rect)) {
+        if let Some((paths, pos)) = zone_target(ui, ui.scope_id().with("native-files"), DropZone::new(ui.layer_id(), rect), &PanelFiles(rect)) {
             self.file_drag_hover = None;
-            self.native_timeline_drops.push_back(crate::NativeTimelineDrop { paths, point: pos, viewport });
+            self.native_file_drops.push_back(crate::NativeFileDrop { target, paths, point: pos, viewport });
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -83,11 +84,17 @@ impl FilmcraftApp {
     /// file opens instead, as File ▸ Open would (asking first about unsaved changes, #3843).
     fn import_dropped(&mut self, ctx: &egui::Context, dropped: &[egui::DroppedFileHandle], pointer: Option<(egui::Pos2, egui::ViewportId)>) {
         let paths: Vec<String> = dropped.iter().map(|f| f.path().to_string_lossy().to_string()).collect();
-        self.import_paths(ctx, paths, pointer);
+        self.import_paths(ctx, paths, pointer, None);
     }
 
     /// [`Self::import_dropped`] for the files at `paths`.
-    fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>, pointer: Option<(egui::Pos2, egui::ViewportId)>) {
+    fn import_paths(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<String>,
+        pointer: Option<(egui::Pos2, egui::ViewportId)>,
+        native_target: Option<crate::FileDropTarget>,
+    ) {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
@@ -102,42 +109,36 @@ impl FilmcraftApp {
         // folder budgets. Plain files import exactly as before: `imageSequence: false` keeps
         // `file.import`'s single-file behaviour.
         let mut bin = self.import_bin();
-        if self.session.folder_revision().is_some() && crate::panels::project::destination_inst(self) == crate::panels::project::Inst::Main {
-            let target = pointer.and_then(|(point, viewport)| {
-                self.auto.all().iter().find_map(|e| {
-                    if e.viewport != viewport {
+        let mut timeline = self.session.prefs.timeline.drop_import_to_timeline;
+        if self.session.folder_revision().is_some() {
+            let target = native_target.or_else(|| {
+                let (point, _) = pointer?;
+                let layer = ctx.layer_id_at(point)?;
+                self.auto.all().iter().find_map(|entry| {
+                    if entry.viewport != egui::ViewportId::ROOT {
                         return None;
                     }
-                    let [x, y, w, h] = e.rect;
-                    if !egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)).contains(point) {
-                        return None;
-                    }
-                    e.id.strip_prefix("project.bin.")
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .map(filmcraft_project::BinId)
-                        .map(filmcraft_project::DirectoryEntry::Bin)
-                        .or_else(|| {
-                            e.id.strip_prefix("project.folder.")
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .map(filmcraft_project::BinId)
-                                .map(filmcraft_project::DirectoryEntry::Folder)
-                        })
+                    let target = if entry.id == "timeline.fileDropArea" {
+                        crate::FileDropTarget::Timeline
+                    } else {
+                        crate::FileDropTarget::Bin(filmcraft_project::BinId(entry.id.strip_prefix("project.binContents.")?.parse().ok()?))
+                    };
+                    let response = ctx.read_response(entry.response_id?)?;
+                    let [x, y, w, h] = entry.rect;
+                    let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                    (response.layer_id == layer && rect.contains(point)).then_some(target)
                 })
             });
-            if let Some(filmcraft_project::DirectoryEntry::Bin(id)) = target {
-                bin = id;
-            } else {
-                let parent = match target {
-                    Some(filmcraft_project::DirectoryEntry::Folder(f)) => f,
-                    _ => crate::panels::project::organization::selected_folder(self),
-                };
-                self.ui.project_panel.dialog = Some(crate::panels::project::ProjectDialog::ChooseBin {
-                    command: "mediaBrowser.import".into(),
-                    params: json!({"paths":paths,"imageSequence":false}),
-                    parent,
-                    name: String::new(),
-                });
-                return;
+            match target {
+                Some(crate::FileDropTarget::Bin(id)) if self.ui.project_panel.tabs.iter().any(|tab| tab.bin == id.0) => {
+                    bin = id;
+                    timeline = false;
+                }
+                Some(crate::FileDropTarget::Timeline) if timeline && crate::panels::project::destination_inst(self) != crate::panels::project::Inst::Main => {}
+                _ => {
+                    crate::panels::project::bin_views::invalid_drop(self, "mediaBrowser.import");
+                    return;
+                }
             }
         }
         let imported = self.session.execute("mediaBrowser.import", json!({"paths":paths,"bin":bin,"imageSequence":false}));
@@ -159,7 +160,7 @@ impl FilmcraftApp {
         }
         if let Ok(v) = imported
             && let Some((pos, viewport)) = pointer
-            && self.session.prefs.timeline.drop_import_to_timeline
+            && timeline
         {
             let items: Vec<filmcraft_engine::project::ItemId> =
                 v["items"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64()).map(filmcraft_engine::project::ItemId).collect()).unwrap_or_default();

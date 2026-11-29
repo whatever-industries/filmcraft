@@ -490,7 +490,9 @@ fn file_drag_items(known: &[ItemId], imported: &[u64]) -> Vec<ItemId> {
 
 /// After a file drag ends: keep the import when it landed on a panel that takes items.
 fn finish_drag(app: &mut FilmcraftApp, ui: &egui::Ui) {
-    let Some((items, hist, _)) = with_cache(ui.ctx(), |c| c.drag.clone()) else { return };
+    if !with_cache(ui.ctx(), |c| c.drag.is_some()) {
+        return;
+    }
     if crate::panels::dragged_project_item(ui).is_some() {
         if let Some(p) = ui.ctx().pointer_latest_pos() {
             with_cache(ui.ctx(), |c| {
@@ -501,13 +503,21 @@ fn finish_drag(app: &mut FilmcraftApp, ui: &egui::Ui) {
         }
         return;
     }
-    let pos = with_cache(ui.ctx(), |c| c.drag.take().map(|d| d.2)).unwrap_or_default();
+    let pos = with_cache(ui.ctx(), |c| c.drag.as_ref().map(|d| d.2)).unwrap_or_default();
     let targets = ["panel.Project", "panel.Timeline", "panel.Source", "panel.Program"];
     // a drag cancelled with Escape (#580) landed nowhere, wherever the pointer is
     let landed = !crate::panels::drag_cancelled(ui)
         && targets.iter().any(|t| app.auto.find(t).is_some_and(|e| Rect::from_min_size(pos2(e.rect[0], e.rect[1]), vec2(e.rect[2], e.rect[3])).contains(pos)));
-    let used_elsewhere = app.session.history.undo.len() > hist;
-    if !landed && !used_elsewhere && items.iter().all(|i| app.session.project.item(ItemId(*i)).is_some()) {
+    if landed {
+        with_cache(ui.ctx(), |c| c.drag = None);
+    } else {
+        cancel_file_import(app, ui);
+    }
+}
+
+pub(super) fn cancel_file_import(app: &mut FilmcraftApp, ui: &egui::Ui) {
+    let Some((items, hist, _)) = with_cache(ui.ctx(), |c| c.drag.take()) else { return };
+    if app.session.history.undo.len() == hist && items.iter().all(|i| app.session.project.item(ItemId(*i)).is_some()) {
         // dropped nowhere: take the import back
         let _ = app.session.execute("edit.undo", json!({}));
     }

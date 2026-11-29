@@ -125,7 +125,7 @@ fn matches_filter(app: &FilmcraftApp, id: ItemId, filter: &str) -> bool {
 /// The search finds a name holding every word typed, in any order: "comedy manager smiling" finds
 /// "Comedy manager · medium · smiling", where the typed text as one run of letters would not.
 /// `filter` is already lowercase.
-fn name_matches(name: &str, filter: &str) -> bool {
+pub(super) fn name_matches(name: &str, filter: &str) -> bool {
     let name = name.to_ascii_lowercase();
     filter.split_whitespace().all(|word| name.contains(word))
 }
@@ -468,9 +468,27 @@ pub fn clear_params(selection: &[filmcraft_project::ItemId], selected_bin: Optio
     selected_bin.map(|b| json!({"items": [b]}))
 }
 
+/// Only the visible items area of a modular bin accepts a media drop.
+pub(super) fn bin_contents_drop(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect, v: &View, actions: &mut Actions) {
+    if app.session.folder_revision().is_none() || !matches!(v.inst, Inst::Tab(_)) {
+        return;
+    }
+    let rect = rect.intersect(ui.clip_rect());
+    if !rect.is_positive() {
+        return;
+    }
+    let id = format!("project.binContents.{}", v.bin.0);
+    let response = ui.interact(rect, ui.make_persistent_id(&id), Sense::hover());
+    app.auto.add_response(&id, &response, tl!("Bin contents"));
+    if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+        app.native_file_drop(ui, rect, crate::FileDropTarget::Bin(v.bin));
+    }
+    accept_bin_drop(app, ui, rect, v.bin.0, actions);
+}
+
 /// Drop project items dragged onto a bin: move them (the selection when the dragged item is in it).
 /// A dragged bin nests in it, unless that would put the bin inside itself.
-pub(super) fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u64, actions: &mut Actions) -> bool {
+fn accept_bin_drop(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u64, actions: &mut Actions) -> bool {
     if !ui.rect_contains_pointer(r) {
         return false;
     }
@@ -489,11 +507,11 @@ pub(super) fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u
     } else {
         return false;
     };
-    if app.session.folder_revision().is_some() && bin != app.session.project.root.id.0 && !app.ui.project_panel.tabs.iter().any(|t| t.bin == bin) {
+    if app.session.folder_revision().is_some() && items.iter().all(|&id| app.session.project.root.parent_of(ItemId(id)) == Some(BinId(bin))) {
         if ui.input(|i| i.pointer.any_released()) {
             crate::panels::clear_drag(ui);
         }
-        return false;
+        return true;
     }
     ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
     if ui.input(|i| i.pointer.any_released()) {
@@ -501,6 +519,14 @@ pub(super) fn accept_bin_drop(app: &FilmcraftApp, ui: &egui::Ui, r: Rect, bin: u
         crate::panels::clear_drag(ui);
     }
     true
+}
+
+/// An item move needs an open destination bin. A Media Browser drag can also
+/// carry a provisional import, which must be cancelled with the rejected move.
+pub(super) fn reject_item_drop(app: &mut FilmcraftApp, ui: &egui::Ui) {
+    crate::panels::clear_drag(ui);
+    crate::panels::media_browser::cancel_file_import(app, ui);
+    crate::panels::project::bin_views::invalid_drop(app, "project.moveToBin");
 }
 
 /// A bin dropped on empty space moves into the bin the view shows (out of the bin it was nested in).
@@ -625,6 +651,7 @@ pub fn list_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
     let lc = ListCtx { row_h, font: f, thumbs, width: width.max(rect.width()), cols };
     let header_h = (f * 1.8).max(20.0);
     let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + header_h), rect.max);
+    bin_contents_drop(app, ui, body, v, actions);
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt((&v.prefix, "list-body")));
     bui.set_clip_rect(body.intersect(ui.clip_rect()));
     let root = app.session.project.root.find_bin(v.bin).cloned().unwrap_or_default();
@@ -1134,6 +1161,7 @@ fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &Vie
 }
 
 pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
+    bin_contents_drop(app, ui, rect, v, actions);
     let Some(bin) = app.session.project.root.find_bin(v.bin).cloned() else { return };
     let size = v.icon_size;
     let th_h = size * 9.0 / 16.0;
@@ -1188,6 +1216,7 @@ pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View
 // ------------------------------------------------------------------------------------ freeform
 
 pub fn freeform_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
+    bin_contents_drop(app, ui, rect, v, actions);
     let t = app.tokens;
     let opts = app.session.prefs.project_panel.freeform.clone();
     // the footer's Zoom scales the canvas (#3774); cards keep their positions and sizes unscaled

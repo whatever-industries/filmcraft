@@ -14,11 +14,12 @@ pub(crate) struct Runtime {
     focused: Option<u64>,
     pub(super) bring_forward: Option<u64>,
     focus_answer: bool,
+    invalid_drop: bool,
 }
 
 impl Runtime {
     pub(crate) fn prompt_open(&self) -> bool {
-        self.prompt.is_some()
+        self.prompt.is_some() || self.invalid_drop
     }
 }
 
@@ -236,7 +237,43 @@ pub(crate) fn finish(app: &mut FilmcraftApp, bin: BinId, decision: Option<&str>,
     Ok(json!({"closed":true,"bin":bin}))
 }
 
+fn drop_instruction() -> &'static str {
+    tl!("Open the destination bin, then drop the clips inside it.")
+}
+
+pub(crate) fn invalid_drop(app: &mut FilmcraftApp, source: &str) {
+    app.session.error_toast(source, drop_instruction());
+    app.bin_views.invalid_drop = true;
+}
+
+fn invalid_drop_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let title = tl!("Drop clips inside an open bin");
+    let modal = egui::Modal::new(egui::Id::unique("invalid-modular-bin-drop"))
+        .frame(crate::panels::file_dialogs::modal_frame(&app.tokens).inner_margin(egui::Margin::same(20)))
+        .show(ctx, |ui| {
+            ui.heading(title);
+            ui.label(drop_instruction());
+            ui.add_space(8.0);
+            let ok = ui.button(tl!("OK"));
+            app.auto.add_response("project.binDrop.ok", &ok, tl!("OK"));
+            ok.request_focus();
+            ok.clicked()
+        });
+    ctx.accesskit_node_builder(modal.response.id, |node| {
+        node.set_role(egui::accesskit::Role::AlertDialog);
+        node.set_label(title);
+        node.set_description(drop_instruction());
+    });
+    if modal.inner || crate::framework::take_window_cancel(ctx) {
+        app.bin_views.invalid_drop = false;
+    }
+}
+
 pub(crate) fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.bin_views.invalid_drop {
+        invalid_drop_dialog(app, ctx);
+        return;
+    }
     let Some((epoch, bin)) = app.bin_views.prompt else { return };
     if epoch != app.session.document_epoch || !app.ui.project_panel.tabs.iter().any(|t| t.bin == bin.0) {
         app.bin_views.prompt = None;
