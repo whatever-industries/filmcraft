@@ -171,13 +171,23 @@ fn sync_dir(dir: &Path) {
     let _ = sync_directory(dir);
 }
 
+#[cfg(unix)]
+pub(crate) fn operation_unsupported(error: &io::Error) -> bool {
+    // Darwin's ENOTSUP differs from EOPNOTSUPP and can have an uncategorized ErrorKind.
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
 /// Use the strongest supported directory flush. Apple's SMB client rejects
 /// F_FULLFSYNC on directory handles but implements the ordinary fsync call.
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     let handle = File::open(dir)?;
     let result = handle.sync_all();
     #[cfg(target_os = "macos")]
-    if matches!(&result, Err(e) if e.kind() == io::ErrorKind::Unsupported) {
+    if matches!(&result, Err(e) if operation_unsupported(e)) {
         return rustix::fs::fsync(&handle).map_err(Into::into);
     }
     result
@@ -186,6 +196,17 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_smb_fallback_accepts_enotsup_and_propagates_other_failures() {
+        use rustix::io::Errno;
+
+        assert!(operation_unsupported(&Errno::NOTSUP.into()));
+        for errno in [Errno::ACCESS, Errno::EXIST, Errno::IO, Errno::NOSPC] {
+            assert!(!operation_unsupported(&errno.into()));
+        }
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("filmcraft-atomic-{tag}-{}", std::process::id()));

@@ -10,7 +10,7 @@ pub(super) fn stage_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         match crate::atomic::staged_contents(path, bytes)?.persist_noclobber(path) {
             Ok(_) => Ok(()),
-            Err(error) if error.error.kind() == io::ErrorKind::Unsupported => publish_writer_owned_record(error.file, path),
+            Err(error) if crate::atomic::operation_unsupported(&error.error) => publish_writer_owned_record(error.file, path),
             Err(error) => Err(error.error),
         }
     }
