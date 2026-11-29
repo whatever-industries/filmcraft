@@ -190,7 +190,12 @@ impl Session {
 
     fn refresh_shared_head(&mut self) -> Result<()> {
         if let Some(w) = self.warm_folder.as_mut().filter(|w| w.bin_list) {
-            if w.refresh_bin_list(&self.project)? {
+            let previous = self.project.clone();
+            if w.refresh_bin_list(&mut self.project, &mut self.history)? {
+                if !Arc::ptr_eq(&previous, &self.project) {
+                    self.fix_state();
+                    self.previews.live.publish_project(self.project.clone());
+                }
                 self.bump_view();
                 self.sync_persistence();
             }

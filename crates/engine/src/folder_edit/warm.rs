@@ -101,21 +101,48 @@ impl WarmFolder {
         Ok((folder, loaded))
     }
 
-    pub(super) fn refresh_bin_list(&mut self, resident: &Project) -> Result<bool> {
+    pub(super) fn refresh_bin_list(&mut self, resident: &mut Arc<Project>, history: &mut crate::History) -> Result<bool> {
         if filmcraft_format::project_folder::FolderDirectory::published_revision(&self.manifest).map_err(error)? == self.revision {
             return Ok(false);
         }
-        let (next, loaded) = Self::open_bin_list(&self.manifest)?;
+        let (mut next, loaded) = Self::open_bin_list(&self.manifest)?;
         if loaded.project.root != resident.root
             || loaded.project.settings != resident.settings
             || loaded.project.modular_directory != resident.modular_directory
         {
             return Err(error("the project settings or bin organization changed; reopen the shared bin list"));
         }
-        for id in resident.items.keys() {
-            if self.index.keys.get(id) != next.index.keys.get(id) {
-                return Err(error("a resident item changed; review the saved version before continuing"));
+        let changed: Vec<_> = resident.items.keys().copied().filter(|id| self.index.keys.get(id) != next.index.keys.get(id)).collect();
+        if !changed.is_empty() {
+            let _guard = next.lock()?;
+            let mut updated = (**resident).clone();
+            for id in &changed {
+                if resident.sequence(*id).is_none()
+                    || next.sequence_name(*id).is_none()
+                    || self.edited_item.as_ref().is_some_and(|(_, saved)| saved.id == *id && resident.item(*id) != Some(saved))
+                {
+                    return Err(error("a resident item changed; review the saved version before continuing"));
+                }
+                updated.items.remove(id);
             }
+            let added = next.reader.missing(changed.clone(), &updated.items).map_err(error)?;
+            updated.items.extend(added.iter().map(|(&id, item)| (id, item.clone())));
+            let updated = filmcraft_format::validate_loaded(Loaded { project: updated, ..loaded }).map_err(error)?.project;
+            // History that predates the handoff must never restore the other editor's old cut.
+            for entries in [&mut history.undo, &mut history.redo] {
+                entries.retain_mut(|(_, project, _)| {
+                    if changed.iter().any(|id| project.item(*id).is_some() && project.item(*id) != resident.item(*id)) {
+                        return false;
+                    }
+                    Arc::make_mut(project).items.extend(added.iter().map(|(&id, item)| (id, item.clone())));
+                    true
+                });
+            }
+            history.merge_key = None;
+            if self.edited_item.as_ref().is_some_and(|(_, saved)| changed.contains(&saved.id)) {
+                self.edited_item = None;
+            }
+            *resident = Arc::new(updated);
         }
         self.index = next.index;
         self.reader = next.reader;

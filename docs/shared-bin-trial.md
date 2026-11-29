@@ -94,3 +94,17 @@ The runner creates a disposable APFS disk image beside the fixture, mounts it fo
 A fresh process checks all twelve recovered timelines against the original and edited cuts. The trace counts project-volume timeline payload reads after the first checkpoint. Metadata checks on the project volume still occur.
 
 All three runs passed locally on the 24,000-placement fixture. After the first checkpoint the solo run read Reel 01 once. In each run with Bob, Alice’s process read Reel 01 twice and Reel 02 once, with zero payload reads for the other ten reels. After the interrupted publication, all twelve timelines reopened offline with Alice’s first trim and Bob’s saved trim.
+
+### Hand the same open reel from Alice to Bob
+
+Bob can leave a clean timeline open and deselect its sequence in the Reels bin. Alice can then select the sequence, trim it, and save. Bob’s open timeline picks up the saved cut on the next shared update, including during playback. Alice keeps editing rights until she releases her selection. Bob can then select the sequence and continue from her saved cut. If a saved revision overlaps an outstanding local edit to the same reel, refresh reports that it needs review and preserves the local draft.
+
+With the two trial binaries built, the 24,000-placement fixture available and ffmpeg on the path, run:
+
+```sh
+python3 crates/ui-egui/examples/shared_bin_trial/reel_handoff.py ../fixtures/feature-24000.fcproj
+```
+
+The trial uses two fresh native editors on one Mac and changes two source records in a disposable fixture copy to generated red and green mattes. It checks normal-speed playback, then repeats at slow speed so a screenshot can capture the single changed frame. A reference editor renders that frame independently. After handoff, a fresh reader checks the saved placement duration and sequence ID. Each writer’s read trace and resident sequences are checked separately from the reference and final readers.
+
+Both one-Mac runs passed on the 24,000-placement fixture. At normal speed Bob kept playing from his current position through Alice’s Save. At slow speed his Program monitor showed green at frame 431, matching the saved cut where the original had shown red. Bob trimmed one more frame after Alice released the reel. A fresh editor reopened Reel 01 with both trims, and neither writer read the other eleven reel timelines. The physical two-computer shared-storage test remains open.

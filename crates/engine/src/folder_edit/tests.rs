@@ -977,6 +977,53 @@ fn shared_pair(f: &Fixture) -> (Session, Session) {
 }
 
 #[test]
+fn shared_reel_refresh_keeps_local_drafts_and_rejects_overlapping_saved_edits() {
+    use filmcraft_format::project_folder::save_shared_trim;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(tmp.path());
+    let mut setup = f.open();
+    setup.execute("sequence.open", json!({"item":f.select})).unwrap();
+    let media = setup.execute("file.newColorMatte", json!({"seconds":5})).unwrap()["item"].clone();
+    let clip = setup.execute("timeline.place", json!({"item":media,"track":"V1","seconds":0})).unwrap()["clips"][0].clone();
+    let standard = tmp.path().join("shared.fcproj");
+    fs::write(&standard, filmcraft_format::encode_with_view(&setup.project, Some(&setup.project_view()), false)).unwrap();
+    let folder = tmp.path().join("Shared");
+    filmcraft_format::project_folder::pack(&standard, &folder, filmcraft_format::atomic_write_new).unwrap();
+    f.manifest = folder.join("project.fcmod");
+    drop(setup);
+    let mut bob = Session::local_folder_editor();
+    bob.execute("file.openSharedBinList", json!({"path":f.manifest})).unwrap();
+    bob.execute("project.joinShared", json!({"name":"Bob"})).unwrap();
+    for id in [f.cut, f.select] {
+        bob.execute("sequence.open", json!({"item":id})).unwrap();
+    }
+    bob.execute("project.select", json!({"items":[f.select]})).unwrap();
+    let baseline = bob.project.item(f.select).unwrap().clone();
+    bob.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1,"linked":false})).unwrap();
+    let draft = bob.project.item(f.select).unwrap().clone();
+    assert_ne!(draft, baseline);
+    let disk = f.open();
+    let peer_save = |id, owner, expected: &str| {
+        let before = disk.project.item(id).unwrap();
+        let mut after = before.clone();
+        after.as_sequence_mut().unwrap().start_timecode = 12;
+        save_shared_trim(&f.manifest, expected, owner, before, &after).unwrap().revision
+    };
+    let first = peer_save(f.cut, f.cuts, bob.folder_revision().unwrap());
+    bob.poll_shared_preview().unwrap();
+    assert_eq!(bob.folder_revision(), Some(first.as_str()));
+    assert_eq!(frame(&bob.project, f.cut), 12);
+    assert_eq!(bob.project.item(f.select), Some(&draft));
+    assert_eq!(status(&mut bob)["dirtyBins"], json!([f.selects]));
+
+    peer_save(f.select, f.selects, &first);
+    assert!(bob.poll_shared_preview().unwrap_err().to_string().contains("review the saved version"));
+    assert_eq!(bob.folder_revision(), Some(first.as_str()));
+    assert_eq!(bob.project.item(f.select), Some(&draft));
+}
+
+#[test]
 fn shared_settings_choice_commits_the_bin_edit_and_setting_together() {
     for keep in ["saved", "mine"] {
         let tmp = tempfile::tempdir().unwrap();
