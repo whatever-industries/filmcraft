@@ -73,4 +73,24 @@ python3 crates/ui-egui/examples/shared_bin_trial/feature_reels.py ../fixtures/fe
 
 The test uses fresh profiles and a fresh conversion for each Save order. Alice trims one frame from Reel 01 and Bob trims two frames from Reel 02. A separate native editor reopens the project after each Save. The runner checks the changed item digests, traces timeline payload reads and checks each writer’s resident sequence IDs. The runner waits for both background checkpoints while the edits are Unsaved and reopens a copy of Alice’s checkpoint with the original project path unavailable. The missing-listing case also puts every timeline file behind a macOS sandbox read denial.
 
-This trial covers browsing, trimming, receiving a peer’s saved revision and global Save. On a local macOS volume that supports copy-on-write file clones, the shared checkpoint clones unchanged records into the recovery directory and writes the edited reel. Recovery verifies the captured records by digest. Cross-volume and non-cloning storage use the existing complete streaming checkpoint and can read other timelines. A rotating full-project Auto Save also materializes a complete document. Two-computer shared-storage validation remains open.
+This trial covers browsing, trimming, receiving a peer’s saved revision and global Save. On a local macOS volume that supports copy-on-write file clones, the shared checkpoint clones unchanged records into the recovery directory and writes the edited reel. Recovery verifies the captured records by digest. On different volumes the first checkpoint streams a complete recovery copy. While the bin stays Unsaved, later streaming checkpoints reuse locally verified records for unchanged reels and read newly saved reel records as needed. A rotating full-project Auto Save also materializes a complete document. Two-computer shared-storage validation remains open.
+
+### Recover a second trim across two drives
+
+Keep the fixture on the Projects drive and use the Mac’s internal drive for recovery. With the desktop app and converter built as above, run:
+
+```sh
+python3 crates/ui-egui/examples/shared_bin_trial/cross_drive_recovery.py ../fixtures/feature-24000.fcproj
+```
+
+The runner creates a disposable APFS disk image beside the fixture, mounts it for the shared project, and unmounts it before each offline reopen. The Projects drive can stay mounted throughout. Each run starts with a fresh conversion and empty editor profiles.
+
+| Run | Offline recovery | Shared original after remount |
+| --- | --- | --- |
+| Alice trims Reel 01 twice without saving | Both trims survive. The second checkpoint leaves the other eleven timeline payloads unread. | Reel 01 keeps its original cut. |
+| Bob saves Reel 02 between Alice’s trims | Both edits survive. Alice’s worker reads Bob’s changed record once across refresh and the second trim. Her editor keeps only Reel 01 loaded. | Bob’s trim is saved and Reel 01 keeps its original cut. |
+| Alice’s editor is killed during publication | The runner waits for a complete checkpoint with Alice’s first trim and Bob’s save. It then holds the publication lock and verifies that Alice’s second trim has reached recovery storage before killing her editor. The fresh reader gets the first trim and Bob’s save. | Bob’s save survives. |
+
+A fresh process checks all twelve recovered timelines against the original and edited cuts. The trace counts project-volume timeline payload reads after the first checkpoint. Metadata checks on the project volume still occur.
+
+All three runs passed locally on the 24,000-placement fixture. After the first checkpoint the solo run read Reel 01 once. In each run with Bob, Alice’s process read Reel 01 twice and Reel 02 once, with zero payload reads for the other ten reels. After the interrupted publication, all twelve timelines reopened offline with Alice’s first trim and Bob’s saved trim.

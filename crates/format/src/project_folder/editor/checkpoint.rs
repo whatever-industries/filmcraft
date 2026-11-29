@@ -64,6 +64,8 @@ pub struct CheckpointStore {
     clones: BTreeMap<String, FileStamp>,
     previous: Option<Arc<Project>>,
     item_hashes: BTreeMap<u64, String>,
+    // Effective item keys (payload and any copy identity) validated while streaming.
+    validated_items: BTreeMap<filmcraft_project::ItemId, (String, FileStamp)>,
     live: BTreeMap<String, Extent>,
     stamp: Option<FileStamp>,
     data: Option<(PathBuf, File)>,

@@ -1,10 +1,10 @@
 //! Copy the captured modular revision into local recovery storage one verified record at a time.
-use super::{CheckpointStore, CheckpointWrite, compatible_document, digest, invalid, join};
+use super::{CheckpointStore, CheckpointWrite, FileStamp, compatible_document, digest, invalid, join};
 use crate::MAX_PROJECT_BYTES;
 use crate::project_folder::{FolderDirectory, overlay, revisions, verified_bytes};
 use craft_fcproj_format::records::ProjectRecords;
 use filmcraft_project::{ItemId, MediaRef, Project, ProjectItem};
-use std::{io, path::Path, time::Instant};
+use std::{collections::BTreeMap, io, path::Path, time::Instant};
 
 /// Run the ordinary typed load checks with just this record resident. Repairs
 /// involving other items are applied by the recovery reader to the whole draft.
@@ -129,8 +129,11 @@ impl CheckpointStore {
             None
         };
         let first_item = 1 + records.bins.len();
+        let keys: BTreeMap<_, _> = directory.item_keys().collect();
+        let mut validated = BTreeMap::new();
         let ids: Vec<_> = records.items.iter().map(|(id, _)| ItemId(*id)).collect();
-        self.publish_records(
+        let previous = std::mem::take(&mut self.validated_items);
+        let result = self.publish_records(
             session,
             records,
             start.elapsed(),
@@ -142,12 +145,27 @@ impl CheckpointStore {
                 if replacement.as_ref().is_some_and(|(index, _)| pos == first_item + index) {
                     return Ok(replacement.take().map(|(_, data)| data));
                 }
-                let budget = if pos < first_item { &mut bin_budget } else { &mut remaining };
-                let bytes = verified_bytes(folder, hash, budget)?;
-                if pos >= first_item {
-                    checked_item(directory.decode_item(ids[pos - first_item], &bytes)?)?;
+                if pos < first_item {
+                    let bytes = verified_bytes(folder, hash, &mut bin_budget)?;
+                    return Ok(needed.then_some(bytes));
                 }
-                Ok(needed.then_some(bytes))
+                let id = ids[pos - first_item];
+                let &key = keys.get(&id).ok_or_else(|| invalid("missing checkpoint item"))?;
+                let source = folder.join(hash);
+                let stamp = FileStamp::read(&source)?;
+                let bytes = if !needed && previous.get(&id).is_some_and(|(old, file)| old == key && *file == stamp) {
+                    remaining = remaining.checked_sub(stamp.len).ok_or_else(|| invalid("checkpoint exceeds project size limit"))?;
+                    None
+                } else {
+                    let bytes = verified_bytes(folder, hash, &mut remaining)?;
+                    checked_item(directory.decode_item(id, &bytes)?)?;
+                    if FileStamp::read(&source)? != stamp {
+                        return Err(invalid("source changed during checkpoint"));
+                    }
+                    needed.then_some(bytes)
+                };
+                validated.insert(id, (key.to_owned(), stamp));
+                Ok(bytes)
             },
             |root, bytes| {
                 if FolderDirectory::published_revision(path)? != expected {
@@ -155,6 +173,8 @@ impl CheckpointStore {
                 }
                 publish_marker(root, bytes, &name)
             },
-        )
+        );
+        self.validated_items = if result.is_ok() { validated } else { previous };
+        result
     }
 }

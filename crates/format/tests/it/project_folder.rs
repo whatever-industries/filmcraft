@@ -877,6 +877,46 @@ fn a_trim_replaces_only_its_item_and_manifest_and_storage_full_can_retry() {
 }
 
 #[test]
+fn streamed_trim_rechecks_a_replaced_source_before_reusing_its_checkpoint_extent() {
+    use filmcraft_format::project_folder::{CheckpointStore, FolderSnapshot, load_checkpoint};
+    use filmcraft_project::ItemId;
+
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("original");
+    let source = dir.path().join("fixture.fcproj");
+    fs::write(&source, serde_json::to_vec(&current()).unwrap()).unwrap();
+    pack(&source, &folder, atomic_write_new).unwrap();
+    let path = folder.join(ROOT);
+    let (snapshot, loaded) = FolderSnapshot::open(&path).unwrap();
+    let saved = loaded.project.item(ItemId(73)).unwrap();
+    let mut edited = saved.clone();
+    edited.as_sequence_mut().unwrap().start_timecode += 1;
+    let marker = dir.path().join("marker");
+    let publish = |root: &str, _: usize, _: &str| filmcraft_format::atomic_write(&marker, root.as_bytes()).map(|()| root.len());
+    let mut store = CheckpointStore::default();
+    store.publish_trim(dir.path(), &path, snapshot.revision(), (saved, &edited), None, publish).unwrap();
+    let first = fs::read_to_string(&marker).unwrap();
+
+    let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let record = manifest["items"].as_array().unwrap().iter().find(|row| row[0] == 21).unwrap();
+    let payload = folder.join(record[1].as_str().unwrap());
+    let good = fs::read(&payload).unwrap();
+    let mut damaged = good.clone();
+    damaged[0] ^= 1;
+    filmcraft_format::atomic_write(&payload, &damaged).unwrap();
+    edited.as_sequence_mut().unwrap().start_timecode += 1;
+    let err = store.publish_trim(dir.path(), &path, snapshot.revision(), (saved, &edited), None, publish).err().unwrap();
+    assert!(err.to_string().contains("SHA-256 mismatch"), "{err}");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), first);
+    assert_eq!(load_checkpoint(dir.path(), &first).unwrap().project.item(ItemId(21)), loaded.project.item(ItemId(21)));
+
+    filmcraft_format::atomic_write(&payload, &good).unwrap();
+    store.publish_trim(dir.path(), &path, snapshot.revision(), (saved, &edited), None, publish).unwrap();
+    let latest = fs::read_to_string(marker).unwrap();
+    assert_eq!(load_checkpoint(dir.path(), &latest).unwrap().project.item(saved.id), Some(&edited));
+}
+
+#[test]
 fn editor_restore_offers_lossless_export_for_unknown_cut_fields() {
     use filmcraft_format::project_folder::{EditorRestore, FolderSnapshot, editor_restore};
     let dir = tempdir().unwrap();

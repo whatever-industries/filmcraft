@@ -24,7 +24,10 @@ impl super::CheckpointStore {
             }
         }
         // Network and cross-volume storage retain the complete streaming recovery path.
-        self.publish_trim(session, path, expected, (saved, working), None, marker)
+        self.publish_trim(session, path, expected, (saved, working), None, |root, bytes, name| {
+            let _guard = crate::project_folder::lock_source_revision(path, expected)?;
+            marker(root, bytes, name)
+        })
     }
 
     fn publish_cloned(
