@@ -36,9 +36,25 @@ pub(crate) struct WarmFolder {
 }
 
 impl WarmFolder {
+    pub(crate) fn shared_editing(&self) -> bool {
+        self.reader.directory.shared_editing
+    }
+
+    pub(super) fn enable_shared_editing(&mut self) -> Result<()> {
+        self.reader.directory.enable_shared_editing().map_err(error)?;
+        self.revision.clone_from(&self.reader.directory.revision);
+        // No indexed record changed. The directory and its listing now refer to the new head.
+        self.index.manifest.clone_from(&self.revision);
+        self.index.checksum = None;
+        Ok(())
+    }
+
     pub fn open(path: &Path, cache: &Path) -> Result<(Self, Loaded)> {
         let manifest = std::path::absolute(path).map_err(error)?;
         let mut reader = Reader::open(&manifest).map_err(error)?;
+        if reader.directory.shared_editing {
+            return Err(error("shared editing requires the full editor or the shared bin list"));
+        }
         let index = warm_index(&manifest, cache, &reader).map_err(error)?;
         if reader.directory.retention_due().map_err(error)? {
             return Err(error("bin backup maintenance is due"));
@@ -219,7 +235,9 @@ impl Session {
             match id {
                 "project.setBinAccess" | "project.closeSharedBin" if self.shared_session_connected() => return Ok(()),
                 "file.open"
+                | "file.closeProject"
                 | "file.openSharedBinList"
+                | "project.enableSharedEditing"
                 | "project.joinShared"
                 | "project.sharedStatus"
                 | "project.binStatus"

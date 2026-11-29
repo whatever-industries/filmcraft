@@ -159,6 +159,7 @@ impl Default for TrimPrefs {
 pub struct Preferences {
     /// File layout version ([`crate::settings::PREFS_VERSION`]); older files are migrated on load.
     pub version: u32,
+    pub shared_editor_name: String,
     pub general: settings::GeneralPrefs,
     pub appearance: settings::AppearancePrefs,
     pub audio: AudioPrefs,
@@ -189,6 +190,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: settings::PREFS_VERSION,
+            shared_editor_name: String::new(),
             general: Default::default(),
             appearance: Default::default(),
             audio: Default::default(),

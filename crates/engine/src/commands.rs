@@ -2106,7 +2106,11 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.openSharedBinList", "need `path`"))?;
             let (folder, loaded) = crate::folder_edit::warm::WarmFolder::open_bin_list(std::path::Path::new(path))?;
             let revision = folder.revision.clone();
-            let mut result = install_loaded_project(s, path, loaded, |s| s.warm_folder = Some(folder));
+            let peer = s.auto_join_project(path, folder.shared_editing())?;
+            let mut result = install_loaded_project(s, path, loaded, |s| {
+                s.warm_folder = Some(folder);
+                s.shared = peer;
+            });
             result["folderRevision"] = json!(revision);
             Ok(result)
         }),
@@ -4439,7 +4443,16 @@ fn build() -> Vec<CommandSpec> {
             crate::folder_edit::shared::joined,
             Session::set_bin_access
         ),
-        cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::joined, Session::leave_shared),
+        cmd!(
+            "project.enableSharedEditing",
+            "Enable Shared Editing",
+            ["File"],
+            None,
+            r#"{"name":str?}"#,
+            crate::folder_edit::shared::can_enable,
+            Session::enable_project_sharing
+        ),
+        cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::can_leave, Session::leave_shared),
         cmd!("project.joinShared", "Join Shared Bin Trial", ["File"], None, r#"{"name":str?}"#, crate::folder_edit::shared::joinable, Session::join_shared),
         query!("project.dismissSharedSave", "Dismiss Shared Save", "{}", Session::dismiss_shared_save),
         query!("project.sharedStatus", "Inspect Shared Bin Session", "{}", Session::shared_status),
@@ -5684,13 +5697,7 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        s.reviewed_relink = None;
-        s.promoted_undo = None;
-        s.warm_folder = None;
-        s.editing_folder = None;
-        s.shared = None;
-    }
+    s.detach_project_folder();
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -5742,7 +5749,8 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         }
         let (mut snapshot, loaded) =
             filmcraft_format::project_folder::FolderSnapshot::open(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-        let mut result = install_loaded_project(s, path, loaded, |_| {});
+        let peer = s.auto_join_project(path, snapshot.shared_editing)?;
+        let mut result = install_loaded_project(s, path, loaded, |s| s.shared = peer);
         result["folderRevision"] = json!(snapshot.revision());
         if let Err(e) = snapshot.schedule_retention() {
             s.error_toast("project.recoveryRetention", format!("Bin backup cleanup needs attention. {e}"));

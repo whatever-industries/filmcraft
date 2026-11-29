@@ -73,7 +73,7 @@ def make_project():
 
 
 class App:
-    def __init__(self, name, data=None, launch_prefix=()):
+    def __init__(self, name, data=None, launch_prefix=(), project=None):
         self.token = secrets.token_hex(32)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -85,7 +85,7 @@ class App:
             [
                 *launch_prefix,
                 binary_dir / "filmcraft",
-                "--empty",
+                str(project) if project is not None else "--empty",
                 "--no-recover",
                 "--data-dir",
                 self.data,

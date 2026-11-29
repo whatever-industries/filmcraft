@@ -50,6 +50,22 @@ pub(crate) fn joinable(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+pub(crate) fn can_enable(s: &Session) -> std::result::Result<(), String> {
+    super::available(s)?;
+    if s.project_sharing_enabled() {
+        return Err("shared editing is already enabled for this project".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn can_leave(s: &Session) -> std::result::Result<(), String> {
+    joined(s)?;
+    if s.project_sharing_enabled() {
+        return Err("close the project to leave shared editing".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn disconnected(s: &Session) -> std::result::Result<(), String> {
     joined(s)?;
     if s.shared_session_connected() {
@@ -78,17 +94,68 @@ impl Session {
         if self.is_dirty() {
             return Err(fail("save or discard local edits before joining"));
         }
-        let path = std::path::absolute(self.path.as_deref().ok_or_else(|| fail("missing project path"))?).map_err(fail)?;
-        let name = p["name"].as_str().unwrap_or("").trim();
+        let peer = self.new_shared_peer(p)?;
+        let id = peer.id;
+        self.shared = Some(peer);
+        self.state.project_selection.clear();
+        Ok(json!({"editor":id}))
+    }
+
+    pub fn project_sharing_enabled(&self) -> bool {
+        self.warm_folder.as_ref().is_some_and(|w| w.shared_editing()) || self.editing_folder.as_ref().is_some_and(|f| f.snapshot.shared_editing)
+    }
+
+    fn new_shared_peer(&mut self, params: &Value) -> Result<Shared> {
+        let name = params["name"].as_str().unwrap_or(&self.prefs.shared_editor_name).trim();
+        let peer = self.open_shared_peer(self.path.as_deref().ok_or_else(|| fail("missing project path"))?, name)?;
+        if !name.is_empty() && name != self.prefs.shared_editor_name {
+            let mut prefs = self.prefs.clone();
+            prefs.shared_editor_name = name.to_owned();
+            self.set_prefs(prefs).map_err(fail)?;
+        }
+        Ok(peer)
+    }
+
+    pub(crate) fn enable_project_sharing(&mut self, params: &Value) -> Result<Value> {
+        if self.is_dirty() {
+            return Err(fail("save or discard your edits before enabling shared editing"));
+        }
+        if !self.shared_bin_list() {
+            self.promote_warm_folder()?;
+        }
+        let peer = if self.shared_session_active() { None } else { Some(self.new_shared_peer(params)?) };
+        // Validate an existing participant before changing the durable policy.
+        let _transaction = if peer.is_none() { Some(self.shared_transaction()?) } else { None };
+        if let Some(warm) = &mut self.warm_folder {
+            warm.enable_shared_editing()?;
+        } else {
+            self.editing_folder.as_mut().ok_or_else(|| fail("missing project folder"))?.snapshot.enable_shared_editing().map_err(fail)?;
+        }
+        if let Some(peer) = peer {
+            self.shared = Some(peer);
+            self.state.project_selection.clear();
+        }
+        self.bump_view();
+        self.toast("Shared editing enabled for this project");
+        Ok(json!({"sharedEditingEnabled":true, "folderRevision":self.folder_revision()}))
+    }
+
+    pub(crate) fn auto_join_project(&self, path: &str, enabled: bool) -> Result<Option<Shared>> {
+        enabled.then(|| self.open_shared_peer(path, &self.prefs.shared_editor_name)).transpose()
+    }
+
+    fn open_shared_peer(&self, path: &str, name: &str) -> Result<Shared> {
+        let path = std::path::absolute(path).map_err(fail)?;
         if name.len() > 80 || name.chars().any(char::is_control) {
             return Err(fail("invalid editor name"));
         }
+        let owner = self.shared.as_ref().filter(|p| p.path == path && p.lifetime.is_some()).map(|p| (p.lineage.as_str(), p.id));
         let directory = path.parent().ok_or_else(|| fail("missing project folder"))?;
         #[cfg(target_os = "macos")]
         mac_share::check_route(directory)?;
-        let mut tx = Transaction::open(directory, None)?;
+        let mut tx = Transaction::open(directory, owner)?;
         let (id, file) = tx.join(name)?;
-        self.shared = Some(Shared {
+        Ok(Shared {
             path,
             lineage: tx.state.lineage.clone(),
             name: tx.state.peers[&id].name.clone(),
@@ -101,9 +168,7 @@ impl Session {
             visible: Default::default(),
             conflicts: Default::default(),
             conflict: None,
-        });
-        self.state.project_selection.clear();
-        Ok(json!({"editor":id}))
+        })
     }
 
     pub(crate) fn check_shared_edit(&self) -> Result<()> {
@@ -322,7 +387,7 @@ impl Session {
         let conflict = self.observe_shared_head()?;
         self.publish_preview(&mut tx)?;
         Ok(
-            json!({"connected":true,"refreshError":conflict,"peers":tx.state.peers,"folderRevision":self.folder_revision(),"residentSequences":self.project.sequences().map(|r| r.id).collect::<Vec<_>>(),"conflict":self.shared_ref()?.conflict}),
+            json!({"connected":true,"sharedEditingEnabled":self.project_sharing_enabled(),"editor":self.shared_ref()?.id,"refreshError":conflict,"peers":tx.state.peers,"folderRevision":self.folder_revision(),"residentSequences":self.project.sequences().map(|r| r.id).collect::<Vec<_>>(),"conflict":self.shared_ref()?.conflict}),
         )
     }
 
@@ -332,6 +397,10 @@ impl Session {
             || matches!(
                 id,
                 "file.save"
+                    | "file.open"
+                    | "file.openSharedBinList"
+                    | "file.closeProject"
+                    | "project.enableSharedEditing"
                     | "project.setBinAccess"
                     | "project.closeSharedBin"
                     | "project.leaveShared"

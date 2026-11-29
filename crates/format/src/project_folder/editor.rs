@@ -18,6 +18,7 @@ use std::{
 
 /// The saved revision and verified record files for a locally opened project.
 pub struct FolderSnapshot {
+    pub shared_editing: bool,
     retention: super::retention::background::Maintenance,
     total_bin_backups: u64,
     manifest: PathBuf,
@@ -118,7 +119,17 @@ impl FolderSnapshot {
             return Err(invalid("project records changed during open"));
         }
         let total_bin_backups = manifest.revision.as_ref().map_or(0, |r| r.total_bin_backups);
-        Ok((Self { manifest: absolute, revision: digest(&bytes), files, retention: Default::default(), total_bin_backups }, loaded))
+        Ok((
+            Self {
+                shared_editing: manifest.shared_editing,
+                manifest: absolute,
+                revision: digest(&bytes),
+                files,
+                retention: Default::default(),
+                total_bin_backups,
+            },
+            loaded,
+        ))
     }
 
     /// Resume due or interrupted automatic cleanup after an editor open.
@@ -178,6 +189,12 @@ impl FolderSnapshot {
             records.items.insert(id.0, merged);
         }
         super::portable_bytes(folder, records, dest, name)
+    }
+
+    pub fn enable_shared_editing(&mut self) -> io::Result<()> {
+        self.revision = revisions::enable_shared_editing(self.directory()?, &self.revision)?;
+        self.shared_editing = true;
+        Ok(())
     }
 
     pub fn revision(&self) -> &str {
@@ -491,7 +508,8 @@ impl RecordWriter<'_> {
         let envelope = self.update(None, None, &meta, "move backup metadata")?;
         let bin = BinRecords::new(&cut)?.0.remove(&cut.root.id.0).ok_or_else(|| invalid("missing move backup bin"))?;
         let bins = vec![(cut.root.id.0, self.update(None, None, &bin, "move backup bin")?)];
-        let archive = Manifest { format: super::FORMAT.into(), layout: 1, revision: None, copies: Vec::new(), identities, envelope, bins, items };
+        let archive =
+            Manifest { format: super::FORMAT.into(), layout: 1, shared_editing: false, revision: None, copies: Vec::new(), identities, envelope, bins, items };
         // Exercise the same decoder used by a future rescue before promising a backup.
         super::assemble(self.folder, &archive, &self.folder.join(ROOT))?;
         let snapshot = self.update(None, None, &archive, "move backup manifest")?;

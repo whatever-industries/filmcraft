@@ -63,7 +63,9 @@ Headless clients use `project.closeSharedBin` with the bin ID and a `decision` o
 
 ## Trial scope
 
-Both writers opt in through **File → Join Shared Bin Trial**. The first selection of a clip or sequence in a bin holds that item until it is released. The trial covers names, labels, metadata, and trimming a selected sequence. Using the regular Open Project command before joining loads the full modular document. The twelve-reel trial below uses the shared bin list. Two computers sharing a network volume still need separate testing for locking and connection loss.
+For a project used by a team every day, choose **File → Enable Shared Editing** once with your edits saved. The project records this setting immediately. Each editor joins when they open the project, including the first person back after everyone quits. Bin access and item claims start fresh. Closing the project releases them. If the session is unavailable, opening the shared project reports the error. To run the native quit-and-reopen check, use `python3 crates/ui-egui/examples/shared_bin_trial/rejoin.py`.
+
+For a temporary session, each writer can still choose **File → Join Shared Bin Trial**. The first selection of a clip or sequence in a bin holds that item until it is released. The trial covers names, labels, metadata, and trimming a selected sequence. Using the regular Open Project command before joining loads the full modular document. The twelve-reel trial below uses the shared bin list. Two computers sharing a network volume still need separate testing for locking and connection loss.
 
 ### Trying an SMB share
 

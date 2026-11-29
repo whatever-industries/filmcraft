@@ -14,6 +14,7 @@ use std::{
 };
 
 pub struct FolderDirectory {
+    pub shared_editing: bool,
     folder: PathBuf,
     total_bin_backups: u64,
     /// Digest of the manifest bytes captured at open.
@@ -34,6 +35,12 @@ struct Record {
 }
 
 impl FolderDirectory {
+    pub fn enable_shared_editing(&mut self) -> io::Result<()> {
+        self.revision = super::revisions::enable_shared_editing(&self.folder, &self.revision)?;
+        self.shared_editing = true;
+        Ok(())
+    }
+
     /// Read only the current manifest to check whether a captured directory is still current.
     pub fn published_revision(path: &Path) -> io::Result<String> {
         Self::published_revision_size(path).map(|(revision, _)| revision)
@@ -85,6 +92,7 @@ impl FolderDirectory {
         }
         resolve_bin_copies(&manifest.copies, &mut bins, |id| items.contains_key(&ItemId(id)))?;
         Ok(Self {
+            shared_editing: manifest.shared_editing,
             revision,
             bytes_read: manifest_bytes + (MAX_PROJECT_BYTES - remaining),
             remaining_item_bytes: remaining,

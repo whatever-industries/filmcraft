@@ -88,6 +88,14 @@ impl Session {
         Self { allow_project_folders: true, ..Self::default() }
     }
 
+    pub(crate) fn detach_project_folder(&mut self) {
+        self.reviewed_relink = None;
+        self.promoted_undo = None;
+        self.warm_folder = None;
+        self.editing_folder = None;
+        self.shared = None;
+    }
+
     pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {
         if self.warm_folder.is_some() {
             return self.save_warm(None);

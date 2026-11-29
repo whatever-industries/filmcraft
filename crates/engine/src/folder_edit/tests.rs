@@ -977,6 +977,44 @@ fn shared_pair(f: &Fixture) -> (Session, Session) {
 }
 
 #[test]
+fn enabling_sharing_invalidates_solo_writers_and_failed_auto_join_keeps_the_current_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(tmp.path());
+    // Use a desktop-saved project with the view used by the on-demand bin reader.
+    let setup = f.open();
+    let source = tmp.path().join("desktop.fcproj");
+    fs::write(&source, filmcraft_format::encode_with_view(&setup.project, Some(&setup.project_view()), false)).unwrap();
+    let folder = tmp.path().join("Shared");
+    filmcraft_format::project_folder::pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    f.manifest = folder.join("project.fcmod");
+    let mut solo = f.open();
+    let mut alice = Session::local_folder_editor();
+    alice.execute("file.openSharedBinList", json!({"path":f.manifest})).unwrap();
+    alice.execute("project.enableSharedEditing", json!({})).unwrap();
+    assert!(alice.execute("project.sharedStatus", json!({})).unwrap()["residentSequences"].as_array().unwrap().is_empty());
+    trim(&mut solo, f.cut, 12);
+    assert!(solo.execute("file.save", json!({})).unwrap_err().to_string().contains("stale"));
+    drop(alice);
+    let mut bob = f.open();
+    assert!(bob.shared_session_connected());
+    bob.execute("file.closeProject", json!({})).unwrap();
+    assert!(!bob.shared_session_active());
+    assert_eq!(bob.folder_revision(), None);
+    bob.execute("file.openSharedBinList", json!({"path":f.manifest})).unwrap();
+    assert!(bob.shared_session_connected());
+    assert!(bob.project.sequences().next().is_none());
+    bob.execute("file.open", json!({"path":source})).unwrap();
+    assert!(!bob.shared_session_active());
+    fs::write(f.manifest.with_file_name(".shared-editors.json"), b"unreadable session").unwrap();
+    for open in ["file.open", "file.openSharedBinList"] {
+        assert!(solo.execute(open, json!({"path":f.manifest})).is_err());
+        assert!(solo.is_dirty());
+        assert_eq!(frame(&solo.project, f.cut), 12);
+        assert!(!solo.shared_session_active());
+    }
+}
+
+#[test]
 fn shared_reel_refresh_keeps_local_drafts_and_rejects_overlapping_saved_edits() {
     use filmcraft_format::project_folder::save_shared_trim;
 

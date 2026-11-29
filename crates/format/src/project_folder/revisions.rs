@@ -169,6 +169,17 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
     Ok(saved)
 }
 
+/// Publish the project-wide sharing policy without changing a bin, a backup count, or a pending move.
+pub(super) fn enable_shared_editing(folder: &Path, expected: &str) -> io::Result<String> {
+    let _writer = writer(folder)?;
+    let (bytes, prior) = read_base(folder, expected)?;
+    let mut next = prior.clone();
+    next.shared_editing = true;
+    let transfers = Transfers { active_move_bases: prior.revision.as_ref().map(|r| r.active_move_bases.clone()).unwrap_or_default(), ..Default::default() };
+    let (revision, _) = commit(folder, &bytes, &prior, &mut next, transfers, |_| Ok(()), publish)?;
+    Ok(revision)
+}
+
 pub(super) fn read_base(folder: &Path, expected: &str) -> io::Result<(Vec<u8>, Manifest)> {
     let bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
     let current = digest(&bytes);
@@ -189,7 +200,8 @@ pub(super) fn commit(
     mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
 ) -> io::Result<(String, u64)> {
     let base = digest(previous_bytes);
-    if previous.envelope == next.envelope
+    if previous.shared_editing == next.shared_editing
+        && previous.envelope == next.envelope
         && previous.items == next.items
         && previous.bins == next.bins
         && previous.identities == next.identities

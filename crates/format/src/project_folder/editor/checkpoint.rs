@@ -215,7 +215,17 @@ impl CheckpointStore {
             };
             items.push((id.0, hash));
         }
-        let records = Manifest { format: FORMAT.into(), layout: 1, revision: None, copies: Vec::new(), identities: BTreeMap::new(), envelope, bins, items };
+        let records = Manifest {
+            format: FORMAT.into(),
+            layout: 1,
+            shared_editing: false,
+            revision: None,
+            copies: Vec::new(),
+            identities: BTreeMap::new(),
+            envelope,
+            bins,
+            items,
+        };
         self.publish_records(
             session,
             records,

@@ -49,6 +49,8 @@ const SHARED_SCHEMA_VERSION: u32 = craft_fcproj_format::SCHEMA_VERSION;
 struct Manifest {
     format: String,
     layout: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_editing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<revisions::Revision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -332,6 +334,7 @@ fn materialize(
     Ok(Manifest {
         format: FORMAT.to_owned(),
         layout,
+        shared_editing: previous.is_some_and(|manifest| manifest.shared_editing),
         copies: Vec::new(),
         identities: BTreeMap::new(),
         revision: None,

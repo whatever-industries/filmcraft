@@ -1187,6 +1187,8 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
         // Edit ▸ Label items carry the names from Settings ▸ Labels
         let label = match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
             Some(l) => session.prefs.labels.name(l),
+            #[cfg(not(target_arch = "wasm32"))]
+            None if c.id == "project.enableSharedEditing" && session.project_sharing_enabled() => "Shared Editing Enabled".into(),
             None => c.label.into(),
         };
         out.push(MenuItem {
