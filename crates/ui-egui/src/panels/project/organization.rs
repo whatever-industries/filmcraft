@@ -80,7 +80,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                         app.ui.project_panel.collapsed_folders.insert(id);
                     }
                 }
-                icons::paint(&painter, Rect::from_center_size(pos2(left + 27.0, mid), vec2(14.0, 14.0)), Icon::Folder, crate::panels::project_views::BIN_COLOR);
+                let icon = if is_folder { Icon::Folder } else { Icon::Bin };
+                icons::paint(&painter, Rect::from_center_size(pos2(left + 27.0, mid), vec2(14.0, 14.0)), icon, crate::panels::project_views::BIN_COLOR);
                 painter.text(pos2(left + 40.0, mid), Align2::LEFT_CENTER, &name, Tokens::ui(font), t.text);
                 let type_cell = Rect::from_min_max(pos2(type_x, row.top()), row.max);
                 if !is_folder {
