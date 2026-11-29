@@ -500,7 +500,10 @@ fn folder_destination_picker_can_be_dismissed_and_an_open_bin_receives_the_seque
         assert_eq!(d.app().session.project, before);
         assert_eq!(fs::read(&f.path).unwrap(), disk);
     }
-    invoke(&mut d, "openBin", json!({"bin":f.selects,"how":"tab"}));
+    d.harness.get_by_role_and_label(egui::accesskit::Role::TreeItem, "Selects").focus();
+    d.frames(2);
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
     let made = d.ok("ui.menu.invoke", json!({"id":"file.newSequence","params":{"name":"Assembly"}}));
     let id = ItemId(made["sequence"].as_u64().unwrap());
     assert_eq!(d.app().session.project.root.parent_of(id), Some(f.selects));
