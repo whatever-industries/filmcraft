@@ -1,15 +1,17 @@
 //! Opt-in two-writer trial for existing modular bins. Draft previews never enter
 //! the other user's working project, history, or recovery journal.
+mod access;
 #[cfg(target_os = "macos")]
 mod mac_share;
+use access::Access;
 mod merge;
 pub(crate) mod registry;
 mod save;
 use crate::{EngineError, Result, Session};
 use filmcraft_format::project_folder::FolderDirectory;
 use filmcraft_format::project_folder::FolderSnapshot;
-use filmcraft_project::ItemId;
 use filmcraft_project::ProjectItem;
+use filmcraft_project::{BinId, ItemId};
 use registry::Transaction;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -30,6 +32,8 @@ pub(crate) struct Shared {
     id: u64,
     lifetime: Option<File>,
     reacquire: BTreeSet<ItemId>,
+    bin_access: BTreeMap<BinId, Access>,
+    bin_writers: BTreeMap<BinId, Vec<(Access, String)>>,
     holders: BTreeMap<ItemId, String>,
     visible: BTreeMap<ItemId, ProjectItem>,
     conflicts: merge::Conflicts,
@@ -91,6 +95,8 @@ impl Session {
             id,
             lifetime: Some(file),
             reacquire: Default::default(),
+            bin_access: Default::default(),
+            bin_writers: Default::default(),
             holders: Default::default(),
             visible: Default::default(),
             conflicts: Default::default(),
@@ -137,10 +143,17 @@ impl Session {
         let changed = if let Some(w) = self.warm_folder.as_ref().filter(|w| w.bin_list) {
             w.edited_item.iter().filter(|(_, i)| self.project.item(i.id) != Some(i)).map(|(_, i)| i.id).collect()
         } else {
-            self.folder()?.project.items.iter().filter(|(id, i)| self.project.item(**id) != Some(*i)).map(|(id, _)| *id).collect()
+            let base = &self.folder()?.project;
+            base.items
+                .iter()
+                .filter(|(id, i)| self.project.item(**id) != Some(*i) || base.root.parent_of(**id) != self.project.root.parent_of(**id))
+                .map(|(id, _)| *id)
+                .collect()
         };
         let peer = self.shared_mut()?;
         peer.lifetime = None;
+        peer.bin_access.retain(|_, access| *access == Access::ReadOnly);
+        peer.bin_writers.clear();
         peer.visible.clear();
         peer.holders.clear();
         peer.conflict = None;
@@ -161,13 +174,15 @@ impl Session {
         if tx.state.lineage != peer.lineage {
             return Err(fail("the shared project at this location has changed; your draft is preserved"));
         }
-        self.refresh_shared_head()?;
+        let conflict = self.observe_shared_head()?;
         let peer = self.shared_mut()?;
         let (id, file) = tx.join(&peer.name)?;
+        tx.state.peers.get_mut(&id).ok_or_else(|| fail("shared session expired"))?.bins.clone_from(&peer.bin_access);
+        tx.write()?;
         peer.lifetime = Some(file);
         peer.id = id;
         self.publish_preview(&mut tx)?;
-        Ok(json!({"connected":true}))
+        Ok(json!({"connected":true,"refreshError":conflict}))
     }
 
     fn shared_transaction(&mut self) -> Result<Transaction> {
@@ -188,10 +203,21 @@ impl Session {
         result
     }
 
+    fn observe_shared_head(&mut self) -> Result<Option<String>> {
+        match self.refresh_shared_head() {
+            Err(EngineError::SharedReelChanged) => Ok(Some(EngineError::SharedReelChanged.to_string())),
+            result => result.map(|()| None),
+        }
+    }
+
     fn refresh_shared_head(&mut self) -> Result<()> {
+        self.refresh_shared_for_discard(None)
+    }
+
+    fn refresh_shared_for_discard(&mut self, discard: Option<BinId>) -> Result<()> {
         if let Some(w) = self.warm_folder.as_mut().filter(|w| w.bin_list) {
             let previous = self.project.clone();
-            if w.refresh_bin_list(&mut self.project, &mut self.history)? {
+            if w.refresh_bin_list(&mut self.project, &mut self.history, discard)? {
                 if !Arc::ptr_eq(&previous, &self.project) {
                     self.fix_state();
                     self.previews.live.publish_project(self.project.clone());
@@ -256,10 +282,11 @@ impl Session {
         drafts.retain(|_, preview| *preview != registry::Preview::default());
         let peer = tx.state.peers.get_mut(&id).ok_or_else(|| fail("shared session expired"))?;
         let count = peer.selected.len();
+        let released = closing.is_some_and(|bin| peer.bins.remove(&bin).is_some());
         if let Some(bin) = closing {
             peer.selected.retain(|item| self.project.root.parent_of(*item) != Some(bin));
         }
-        if peer.drafts != drafts || peer.selected.len() != count {
+        if released || peer.drafts != drafts || peer.selected.len() != count {
             peer.drafts = drafts;
             tx.write()?;
         }
@@ -276,27 +303,28 @@ impl Session {
         if let Some(base) = base {
             peer.conflicts.names.retain(|id| base.item(*id).zip(self.project.item(*id)).is_some_and(|(saved, own)| saved.name != own.name));
             peer.conflicts.margin &= base.settings.title_safe != self.project.settings.title_safe;
-            peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id));
+            peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id) || base.root.parent_of(*id) != self.project.root.parent_of(*id));
         }
         peer.holders =
             tx.state.peers.iter().filter(|(other, _)| **other != id).flat_map(|(_, p)| p.selected.iter().map(|item| (*item, p.name.clone()))).collect();
         peer.visible = visible;
-        Ok(())
+        self.cache_bin_access(&tx.state.peers)
     }
 
     pub fn poll_shared_preview(&mut self) -> Result<()> {
         let mut tx = self.shared_transaction()?;
-        // Conflicting settings are reviewed on explicit Save. Browsing stays available.
+        // Keep ownership visible even while a conflicting timeline needs review.
+        self.cache_bin_access(&tx.state.peers)?;
         self.refresh_shared_head()?;
         self.publish_preview(&mut tx)
     }
 
     pub(crate) fn shared_status(&mut self, _: &Value) -> Result<Value> {
         let mut tx = self.shared_transaction()?;
-        self.refresh_shared_head()?;
+        let conflict = self.observe_shared_head()?;
         self.publish_preview(&mut tx)?;
         Ok(
-            json!({"connected":true,"peers":tx.state.peers,"folderRevision":self.folder_revision(),"residentSequences":self.project.sequences().map(|r| r.id).collect::<Vec<_>>(),"conflict":self.shared_ref()?.conflict}),
+            json!({"connected":true,"refreshError":conflict,"peers":tx.state.peers,"folderRevision":self.folder_revision(),"residentSequences":self.project.sequences().map(|r| r.id).collect::<Vec<_>>(),"conflict":self.shared_ref()?.conflict}),
         )
     }
 
@@ -306,6 +334,7 @@ impl Session {
             || matches!(
                 id,
                 "file.save"
+                    | "project.setBinAccess"
                     | "project.closeSharedBin"
                     | "project.leaveShared"
                     | "project.sharedStatus"
@@ -324,12 +353,19 @@ impl Session {
         }
         let mut tx = self.shared_transaction()?;
         let actor = self.shared_ref()?.id;
-        if !selection {
+        if selection {
+            self.observe_shared_head()?;
+        } else {
             self.refresh_shared_head()?;
         }
         if id == "project.saveBin" {
             if p.get("path").is_some() {
                 return Err(fail("shared Save must target the open project"));
+            }
+            let bin = super::bin_id(p, &self.project, &self.project)?;
+            if self.dirty_folder_bins().contains(&bin) {
+                tx.check_save_access(actor, bin)?;
+                self.check_moved_bins(&tx, actor, Some(bin))?;
             }
             if self.save_review()?.is_some() {
                 return Err(fail("use global Save to review conflicting shared edits"));
@@ -347,22 +383,37 @@ impl Session {
                     "project.deselectAll" => Vec::new(),
                     _ => serde_json::from_value(p["items"].clone()).map_err(fail)?,
                 };
+                let mut claimed = BTreeSet::new();
+                let mut writing = BTreeSet::new();
                 for item in &requested {
                     if self.project.item(*item).is_none() && self.bin_listing_name(*item).is_none() {
                         return Err(fail("select a clip or sequence in the bin"));
                     }
+                    if let Some(bin) = self.project.root.parent_of(*item) {
+                        if tx.state.peers[&actor].bins.get(&bin) == Some(&Access::ReadOnly) {
+                            continue;
+                        }
+                        tx.check_writer(actor, bin, Access::Shared)?;
+                        writing.insert(bin);
+                    }
+                    claimed.insert(*item);
                     if let Some(peer) = tx.state.peers.iter().find_map(|(other, peer)| (*other != actor && peer.selected.contains(item)).then_some(peer)) {
                         let name = self.project.item(*item).map(|i| i.name.as_str()).or_else(|| self.bin_listing_name(*item)).unwrap_or("");
                         return Err(fail(format!("{name} (item {}) is held by {}", item.0, peer.name)));
                     }
                 }
-                tx.state.peers.get_mut(&actor).ok_or_else(|| fail("shared session expired"))?.selected = requested.iter().copied().collect();
+                let mine = tx.state.peers.get_mut(&actor).ok_or_else(|| fail("shared session expired"))?;
+                for bin in writing {
+                    mine.bins.entry(bin).or_insert(Access::Shared);
+                }
+                mine.selected.clone_from(&claimed);
                 tx.write()?;
-                for item in requested {
+                for item in claimed {
                     self.shared_mut()?.reacquire.remove(&item);
                 }
                 return Ok(Some(tx));
             }
+            "project.moveToBin" => self.check_move_access(&tx, actor, p)?,
             "metadata.set" => vec![crate::panels::metadata_target(self, p).ok_or_else(|| fail("select the bin item to edit"))?],
             "clip.rename" => vec![ItemId(p["item"].as_u64().ok_or_else(|| fail("select the bin item to edit"))?)],
             "edit.label" if p.get("clips").is_none() && p.get("saveColor").is_none() && (p.get("items").is_some() || self.state.selection.is_empty()) => {
@@ -376,8 +427,20 @@ impl Session {
             "project.discardBin" | "file.projectSettings.general" | "sequence.open" | "timeline.select" | "playhead.set" => Vec::new(),
             _ => return Err(fail(format!("{id} is unavailable in the shared bin trial"))),
         };
-        if targets.iter().any(|item| !mine.contains(item)) {
-            return Err(fail("select the bin item before editing it"));
+        for item in targets {
+            if let Some(bin) = self.project.root.parent_of(item) {
+                let access = tx.state.peers[&actor].bins.get(&bin);
+                if access == Some(&Access::ReadOnly) {
+                    return Err(fail("this bin is open read-only"));
+                }
+                tx.check_writer(actor, bin, Access::Shared)?;
+                if access == Some(&Access::Exclusive) {
+                    continue;
+                }
+            }
+            if !mine.contains(&item) {
+                return Err(fail("select the bin item before editing it"));
+            }
         }
         Ok(Some(tx))
     }

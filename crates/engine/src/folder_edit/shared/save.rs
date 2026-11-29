@@ -99,7 +99,10 @@ impl Session {
             return Err(fail("the reviewed conflict has changed; use Save again"));
         }
         let saved = &self.folder()?.project;
-        if self.shared_ref()?.reacquire.iter().any(|id| bin.is_none_or(|b| saved.root.parent_of(*id) == Some(b)) && saved.item(*id) != candidate.item(*id)) {
+        if self.shared_ref()?.reacquire.iter().any(|id| {
+            bin.is_none_or(|b| saved.root.parent_of(*id) == Some(b) || candidate.root.parent_of(*id) == Some(b))
+                && (saved.item(*id) != candidate.item(*id) || saved.root.parent_of(*id) != candidate.root.parent_of(*id))
+        }) {
             return Err(fail("select your edited items again before saving the recovered draft"));
         }
         Ok(candidate)
@@ -110,10 +113,14 @@ impl Session {
             return Err(fail("shared Save must target the open project"));
         }
         let mut tx = self.shared_transaction()?;
-        self.refresh_shared_head()?;
         let actor = self.shared_ref()?.id;
         let saved = self.editing_folder.as_ref().map_or(&self.project, |folder| &folder.project);
         let bin = super::super::bin_id(params, saved, &self.project)?;
+        self.refresh_shared_for_discard((params["decision"] == "discard").then_some(bin))?;
+        if params["decision"] == "save" && self.dirty_folder_bins().contains(&bin) {
+            tx.check_save_access(actor, bin)?;
+            self.check_moved_bins(&tx, actor, Some(bin))?;
+        }
         match params["decision"].as_str() {
             Some("save") if self.shared_bin_list() => {
                 if self.shared_ref()?.reacquire.iter().any(|id| self.project.root.parent_of(*id) == Some(bin)) {
@@ -154,6 +161,10 @@ impl Session {
         let mut tx = self.shared_transaction()?;
         self.refresh_shared_head()?;
         let id = self.shared_ref()?.id;
+        self.check_moved_bins(&tx, id, None)?;
+        for bin in self.dirty_folder_bins() {
+            tx.check_save_access(id, bin)?;
+        }
         if self.shared_bin_list() {
             if !self.shared_ref()?.reacquire.is_empty() {
                 return Err(fail("select your edited reel again before saving"));

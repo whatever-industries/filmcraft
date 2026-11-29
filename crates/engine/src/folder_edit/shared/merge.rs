@@ -71,6 +71,13 @@ pub(super) fn project(base: &Project, own: &Project, latest: &Project, mut confl
     let mut updated = latest.clone();
     // Only edits to existing bin items and project settings are qualified in the trial.
     let mut remainder = own.clone();
+    field(&base.root, &own.root, &mut updated.root)?;
+    if base.root != own.root {
+        // Moving the last item out of a mixed legacy bin can materialize its directory.
+        field(&base.modular_directory, &own.modular_directory, &mut updated.modular_directory)?;
+        remainder.modular_directory.clone_from(&base.modular_directory);
+    }
+    remainder.root.clone_from(&base.root);
     remainder.items.clone_from(&base.items);
     remainder.settings.clone_from(&base.settings);
     if remainder != *base || base.items.keys().ne(own.items.keys()) {

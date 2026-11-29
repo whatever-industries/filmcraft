@@ -1,7 +1,7 @@
 //! A small rendezvous on the shared volume. The OS owns each participant's
 //! lifetime lock. All selection replacements are serialized by a separate lock.
-use super::{Result, fail};
-use filmcraft_project::{HexColor, ItemId, Label};
+use super::{Result, access::Access, fail};
+use filmcraft_project::{BinId, HexColor, ItemId, Label};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +21,8 @@ pub(super) struct Preview {
 pub(super) struct Peer {
     pub name: String,
     pub selected: BTreeSet<ItemId>,
+    #[serde(default)]
+    pub bins: BTreeMap<BinId, Access>,
     pub drafts: BTreeMap<ItemId, Preview>,
 }
 
@@ -71,6 +73,7 @@ impl Transaction {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let mut legacy = false;
         let state: State = match regular(&dir.join(".shared-editors.json"), false) {
             Ok(file) => {
                 let mut bytes = Vec::new();
@@ -78,7 +81,13 @@ impl Transaction {
                 if bytes.len() > MAX_BYTES {
                     return Err(fail("shared session is too large"));
                 }
-                serde_json::from_slice(&bytes).map_err(fail)?
+                let mut file: serde_json::Value = serde_json::from_slice(&bytes).map_err(fail)?;
+                if let Some(state) = file.get_mut("binAccessV1") {
+                    serde_json::from_value(state.take()).map_err(fail)?
+                } else {
+                    legacy = true;
+                    serde_json::from_value(file).map_err(fail)?
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(fail(e)),
@@ -105,6 +114,9 @@ impl Transaction {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => dead.push(id),
                 Err(e) => return Err(fail(e)),
             }
+        }
+        if legacy && dead.len() != state.peers.len() {
+            return Err(fail("close older shared editor sessions before using bin access"));
         }
         let mut tx = Self { _guard: guard, dir: dir.into(), state };
         if !dead.is_empty() {
@@ -137,7 +149,7 @@ impl Transaction {
         Ok((id, file))
     }
     pub fn write(&self) -> Result<()> {
-        let bytes = serde_json::to_vec(&self.state).map_err(fail)?;
+        let bytes = serde_json::to_vec(&serde_json::json!({"binAccessV1": &self.state})).map_err(fail)?;
         if bytes.len() > MAX_BYTES {
             return Err(fail("shared drafts exceed the trial size limit"));
         }

@@ -101,7 +101,7 @@ impl WarmFolder {
         Ok((folder, loaded))
     }
 
-    pub(super) fn refresh_bin_list(&mut self, resident: &mut Arc<Project>, history: &mut crate::History) -> Result<bool> {
+    pub(super) fn refresh_bin_list(&mut self, resident: &mut Arc<Project>, history: &mut crate::History, discard: Option<BinId>) -> Result<bool> {
         if filmcraft_format::project_folder::FolderDirectory::published_revision(&self.manifest).map_err(error)? == self.revision {
             return Ok(false);
         }
@@ -117,11 +117,11 @@ impl WarmFolder {
             let _guard = next.lock()?;
             let mut updated = (**resident).clone();
             for id in &changed {
-                if resident.sequence(*id).is_none()
-                    || next.sequence_name(*id).is_none()
-                    || self.edited_item.as_ref().is_some_and(|(_, saved)| saved.id == *id && resident.item(*id) != Some(saved))
-                {
+                if resident.sequence(*id).is_none() || next.sequence_name(*id).is_none() {
                     return Err(error("a resident item changed; review the saved version before continuing"));
+                }
+                if self.edited_item.as_ref().is_some_and(|(bin, saved)| saved.id == *id && resident.item(*id) != Some(saved) && Some(*bin) != discard) {
+                    return Err(EngineError::SharedReelChanged);
                 }
                 updated.items.remove(id);
             }
@@ -139,8 +139,18 @@ impl WarmFolder {
                 });
             }
             history.merge_key = None;
-            if self.edited_item.as_ref().is_some_and(|(_, saved)| changed.contains(&saved.id)) {
-                self.edited_item = None;
+            let mut updated = updated;
+            if let Some((bin, saved)) = &mut self.edited_item
+                && changed.contains(&saved.id)
+            {
+                if Some(*bin) == discard
+                    && let Some(draft) = resident.item(saved.id)
+                {
+                    // Keep the working draft until Discard also succeeds at clearing its checkpoint.
+                    *saved = updated.items.insert(saved.id, draft.clone()).ok_or_else(|| error("saved reel is missing"))?;
+                } else {
+                    self.edited_item = None;
+                }
             }
             *resident = Arc::new(updated);
         }
@@ -202,7 +212,7 @@ impl Session {
         let Some(w) = &self.warm_folder else { return Ok(()) };
         if w.bin_list {
             match id {
-                "project.closeSharedBin" if self.shared_session_connected() => return Ok(()),
+                "project.setBinAccess" | "project.closeSharedBin" if self.shared_session_connected() => return Ok(()),
                 "file.open"
                 | "file.openSharedBinList"
                 | "project.joinShared"

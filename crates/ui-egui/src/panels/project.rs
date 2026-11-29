@@ -253,6 +253,10 @@ pub fn navigate(app: &mut FilmcraftApp, inst: Inst, bin: Option<u64>) {
 /// Open a bin as Settings ▸ General ▸ Bins says (`how`: `openInPlace` | `openNewTab` |
 /// `openNewWindow`, or None for the double-click setting with these modifiers).
 pub fn open_bin(app: &mut FilmcraftApp, inst: Inst, bin: u64, how: Option<&str>, mods: egui::Modifiers) -> Result<Value, String> {
+    open_bin_with_access(app, inst, bin, how, mods, None)
+}
+
+fn open_bin_with_access(app: &mut FilmcraftApp, inst: Inst, bin: u64, how: Option<&str>, mods: egui::Modifiers, access: Option<&str>) -> Result<Value, String> {
     if bin_views::modular(app) && app.session.project.directory().parent(filmcraft_project::DirectoryEntry::Bin(BinId(bin))).is_none() {
         return Err(tl!("Choose an editorial bin").into());
     }
@@ -273,6 +277,21 @@ pub fn open_bin(app: &mut FilmcraftApp, inst: Inst, bin: u64, how: Option<&str>,
         }
     });
     if bin_views::modular(app) {
+        if !matches!(how.as_str(), "openInPlace" | "openNewTab" | "openNewWindow") {
+            return Err(format!("unknown bin open mode {how}"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.session.shared_session_active() {
+            let mut params = json!({"bin":bin});
+            if let Some(access) = access {
+                params["access"] = access.into();
+            }
+            app.session.execute("project.setBinAccess", params).map_err(|e| e.to_string())?;
+        } else if access.is_some() {
+            return Err(tl!("Join the shared session to choose bin access.").into());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = access;
         return bin_views::open(app, inst, bin, &how, explicit);
     }
     let pp = &mut app.ui.project_panel;
@@ -499,6 +518,8 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
         organization::show(app, &mut child, actions);
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let rect = bin_views::access_bar(app, ui, rect, v, actions);
     let t = app.tokens;
     let pre = v.prefix.clone();
     if bin_views::modular(app) && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_pressed()) {
@@ -1106,7 +1127,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
             let mods =
                 egui::Modifiers { command: flag("command"), mac_cmd: flag("command") && cfg!(target_os = "macos"), alt: flag("alt"), ..Default::default() };
-            open_bin(app, inst, bin, how, mods)
+            open_bin_with_access(app, inst, bin, how, mods, params.get("access").and_then(Value::as_str))
         }
         "up" => {
             let v = view_of(app, inst);

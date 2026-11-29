@@ -4430,6 +4430,15 @@ fn build() -> Vec<CommandSpec> {
             crate::folder_edit::available,
             Session::keep_recovery_version
         ),
+        cmd!(
+            "project.setBinAccess",
+            "Set Bin Access",
+            [],
+            None,
+            r#"{"bin":id,"access":"readOnly|shared|exclusive"?}"#,
+            crate::folder_edit::shared::joined,
+            Session::set_bin_access
+        ),
         cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::joined, Session::leave_shared),
         cmd!("project.joinShared", "Join Shared Bin Trial", ["File"], None, r#"{"name":str?}"#, crate::folder_edit::shared::joinable, Session::join_shared),
         query!("project.dismissSharedSave", "Dismiss Shared Save", "{}", Session::dismiss_shared_save),

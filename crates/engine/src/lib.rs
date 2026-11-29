@@ -159,6 +159,8 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error("the shared transaction lock is unavailable; retry the operation")]
     SharedLockUnavailable,
+    #[error("a resident item changed; review the saved version before continuing")]
+    SharedReelChanged,
     #[error("no active sequence")]
     NoSequence,
     #[error("edit failed: {0}")]

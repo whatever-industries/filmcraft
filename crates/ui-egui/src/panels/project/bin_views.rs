@@ -280,3 +280,40 @@ pub(crate) fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn access_label(state: &str, writers: &[&str]) -> String {
+    let owners = writers.join(", ");
+    match state {
+        "exclusive" => tlf!("Exclusive · {owners}", owners),
+        "shared" => tlf!("Shared · {owners}", owners),
+        _ => tl!("Unlocked").to_string(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn access_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, view: &super::View, actions: &mut super::Actions) -> egui::Rect {
+    let Some((state, mine, writers)) = app.session.shared_bin_access(view.bin) else { return rect };
+    let area = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 28.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt((&view.prefix, "access")));
+    child.horizontal(|ui| {
+        if !app.session.shared_session_connected() {
+            ui.label(tl!("Disconnected · Editing paused"));
+            return;
+        }
+        ui.label(access_label(state, &writers));
+        let label = if mine == "readOnly" { tl!("Bin Access · Read-Only") } else { tl!("Bin Access") };
+        let menu = ui.menu_button(label, |ui| {
+            for (mode, name) in [("readOnly", tl!("Read-Only")), ("shared", tl!("Shared")), ("exclusive", tl!("Exclusive"))] {
+                let choice = ui.selectable_label(mine == mode, name);
+                app.auto.add_response(&format!("{}.access.{mode}", view.prefix), &choice, name);
+                if choice.clicked() {
+                    actions.push(("project.setBinAccess".into(), json!({"bin":view.bin,"access":mode})));
+                    ui.close();
+                }
+            }
+        });
+        app.auto.add_response(&format!("{}.access", view.prefix), &menu.response, label);
+    });
+    egui::Rect::from_min_max(egui::pos2(rect.left(), area.bottom()), rect.max)
+}

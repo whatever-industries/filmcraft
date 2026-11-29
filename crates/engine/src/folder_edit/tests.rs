@@ -1021,6 +1021,14 @@ fn shared_reel_refresh_keeps_local_drafts_and_rejects_overlapping_saved_edits() 
     assert!(bob.poll_shared_preview().unwrap_err().to_string().contains("review the saved version"));
     assert_eq!(bob.folder_revision(), Some(first.as_str()));
     assert_eq!(bob.project.item(f.select), Some(&draft));
+    bob.execute("project.disconnectShared", json!({})).unwrap();
+    let connected = bob.execute("project.reconnectShared", json!({})).unwrap();
+    assert!(connected["refreshError"].is_string());
+    assert_eq!(bob.project.item(f.select), Some(&draft));
+    assert!(bob.execute("file.save", json!({})).is_err());
+    bob.execute("project.closeSharedBin", json!({"bin":f.selects,"decision":"discard"})).unwrap();
+    assert_eq!(bob.project.item(f.select), f.open().project.item(f.select));
+    assert!(bob.dirty_folder_bins().is_empty());
 }
 
 #[test]
@@ -1187,4 +1195,106 @@ fn a_busy_shared_transaction_refuses_save_without_releasing_the_editors_claim() 
     assert!(bob.execute("project.select", json!({"items":[f.cut]})).unwrap_err().to_string().contains("Alice"));
     alice.execute("file.save", json!({})).unwrap();
     assert_eq!(f.open().project.items[&f.cut].name, "Unsaved rename");
+}
+
+#[test]
+fn bin_access_protects_readers_and_deselected_drafts_until_the_writer_closes() {
+    for decision in ["save", "discard"] {
+        let temp = tempfile::tempdir().unwrap();
+        let f = Fixture::new(temp.path());
+        let (mut alice, mut bob) = shared_pair(&f);
+        let access = |editor: &mut Session, mode| editor.execute("project.setBinAccess", json!({"bin":f.cuts,"access":mode}));
+        access(&mut alice, "readOnly").unwrap();
+        alice.execute("project.select", json!({"items":[f.cut]})).unwrap();
+        assert_eq!(alice.state.project_selection, [f.cut]);
+        assert_eq!(alice.shared_bin_access(f.cuts).unwrap().0, "unlocked");
+        access(&mut bob, "shared").unwrap();
+        bob.execute("project.select", json!({"items":[f.cut]})).unwrap();
+        assert!(alice.execute("clip.rename", json!({"item":f.cut,"name":"Read-only edit"})).is_err());
+        bob.execute("clip.rename", json!({"item":f.cut,"name":"Bob draft"})).unwrap();
+        bob.execute("project.deselectAll", json!({})).unwrap();
+        assert!(access(&mut alice, "exclusive").unwrap_err().to_string().contains("Bob"));
+        assert!(access(&mut bob, "readOnly").is_err());
+        assert_eq!(bob.shared_bin_access(f.cuts).unwrap().1, "shared");
+        assert_eq!(f.open().project.items[&f.cut].name, "Cut");
+        assert_eq!(bob.project.items[&f.cut].name, "Bob draft");
+        bob.execute("project.closeSharedBin", json!({"bin":f.cuts,"decision":decision})).unwrap();
+        let expected = if decision == "save" { "Bob draft" } else { "Cut" };
+        assert_eq!(f.open().project.items[&f.cut].name, expected);
+        access(&mut alice, "exclusive").unwrap();
+        access(&mut bob, "readOnly").unwrap();
+        bob.execute("project.select", json!({"items":[f.cut]})).unwrap();
+        assert!(access(&mut bob, "shared").unwrap_err().to_string().contains("Alice"));
+        alice.execute("clip.rename", json!({"item":f.cut,"name":"Exclusive edit"})).unwrap();
+        alice.execute("file.save", json!({})).unwrap();
+        assert_eq!(f.open().project.items[&f.cut].name, "Exclusive edit");
+        alice.execute("project.closeSharedBin", json!({"bin":f.cuts,"decision":"clean"})).unwrap();
+        bob.poll_shared_preview().unwrap();
+        assert_eq!(bob.shared_bin_access(f.cuts).unwrap(), ("unlocked", "readOnly", vec![]));
+    }
+}
+
+#[test]
+fn cross_bin_move_needs_access_to_both_bins_and_honors_peer_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let (mut alice, mut bob) = shared_pair(&f);
+    alice.execute("project.select", json!({"items":[f.cut]})).unwrap();
+    let move_cut = |s: &mut Session| s.execute("project.moveToBin", json!({"items":[f.cut],"bin":f.selects}));
+    bob.execute("project.setBinAccess", json!({"bin":f.selects,"access":"exclusive"})).unwrap();
+    assert!(move_cut(&mut alice).is_err());
+    assert_eq!(alice.project.root.parent_of(f.cut), Some(f.cuts));
+    bob.execute("project.setBinAccess", json!({"bin":f.selects,"access":"shared"})).unwrap();
+    alice.execute("project.setBinAccess", json!({"bin":f.selects,"access":"shared"})).unwrap();
+    move_cut(&mut alice).unwrap();
+    bob.execute("project.select", json!({"items":[f.select]})).unwrap();
+    bob.execute("clip.rename", json!({"item":f.select,"name":"Bob's cut"})).unwrap();
+    bob.execute("file.save", json!({})).unwrap();
+    alice.execute("file.save", json!({})).unwrap();
+    let fresh = f.open();
+    assert_eq!(fresh.project.root.parent_of(f.cut), Some(f.selects));
+    assert_eq!(fresh.project.items[&f.select].name, "Bob's cut");
+}
+
+#[test]
+fn failed_exclusive_close_keeps_the_draft_and_ownership_for_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let (mut alice, mut bob) = shared_pair(&f);
+    let exclusive = json!({"bin":f.cuts,"access":"exclusive"});
+    alice.execute("project.setBinAccess", exclusive.clone()).unwrap();
+    alice.execute("clip.rename", json!({"item":f.cut,"name":"Keep on retry"})).unwrap();
+    let close = json!({"bin":f.cuts,"decision":"save"});
+    let before = manifest(&f);
+    let guard = fs::OpenOptions::new().read(true).write(true).open(f.manifest.with_file_name(".shared-editor.lock")).unwrap();
+    guard.lock().unwrap();
+    assert!(matches!(alice.execute("project.closeSharedBin", close.clone()), Err(EngineError::SharedLockUnavailable)));
+    drop(guard);
+    assert_eq!(manifest(&f), before);
+    assert!(alice.is_dirty());
+    assert!(bob.execute("project.setBinAccess", exclusive.clone()).unwrap_err().to_string().contains("Alice"));
+    alice.execute("project.closeSharedBin", close).unwrap();
+    bob.execute("project.setBinAccess", exclusive).unwrap();
+    assert_eq!(f.open().project.items[&f.cut].name, "Keep on retry");
+}
+
+#[test]
+fn an_older_live_registry_must_drain_before_exclusive_access_is_possible() {
+    let temp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(temp.path());
+    let registry = f.manifest.with_file_name(".shared-editors.json");
+    let lifetime = fs::File::create(f.manifest.with_file_name(".shared-editor-1.lock")).unwrap();
+    lifetime.lock().unwrap();
+    let legacy = json!({"lineage":"legacy","serial":1,"peers":{"1":{"name":"Bob","selected":[f.cut],"drafts":{}}}});
+    fs::write(&registry, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut alice = f.open();
+    let join = json!({"name":"Alice"});
+    assert!(alice.execute("project.joinShared", join.clone()).unwrap_err().to_string().contains("older"));
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&registry).unwrap()).unwrap(), legacy);
+    drop(lifetime);
+    alice.execute("project.joinShared", join).unwrap();
+    alice.execute("project.setBinAccess", json!({"bin":f.cuts,"access":"exclusive"})).unwrap();
+    let migrated: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    assert_eq!(migrated["binAccessV1"]["lineage"], legacy["lineage"]);
+    assert!(migrated.get("peers").is_none());
 }

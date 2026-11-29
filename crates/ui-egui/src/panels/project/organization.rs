@@ -60,6 +60,16 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     app.auto.add_response(&format!("project.{kind}.{}", id.0), &r, &label);
                     if !is_folder {
                         crate::panels::project_views::accept_bin_drop(app, ui, r.rect, id.0, actions);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some((state, _, writers)) = app.session.shared_bin_access(id) {
+                            let status = if app.session.shared_session_connected() {
+                                super::bin_views::access_label(state, &writers)
+                            } else {
+                                tl!("Disconnected").into()
+                            };
+                            let response = ui.label(&status);
+                            app.auto.add_response(&format!("project.bin.{}.access", id.0), &response, &status);
+                        }
                     }
                     if is_folder
                         && ui.rect_contains_pointer(r.rect)
@@ -91,6 +101,16 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, actions: &mut Acti
                     }
                     if entry != DirectoryEntry::Folder(directory.root) {
                         r.context_menu(|ui| {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if !is_folder && app.session.shared_session_active() {
+                                for (mode, label) in [("readOnly", tl!("Open Read-Only")), ("shared", tl!("Open Shared")), ("exclusive", tl!("Open Exclusive"))]
+                                {
+                                    if ui.button(label).clicked() {
+                                        actions.push(("projectPanel.openBin".into(), json!({"bin":id,"how":"tab","access":mode})));
+                                        ui.close();
+                                    }
+                                }
+                            }
                             ui.menu_button(tl!("Move to Folder"), |ui| {
                                 for (&dest, folder) in &directory.folders {
                                     if ui.button(&folder.name).clicked() {

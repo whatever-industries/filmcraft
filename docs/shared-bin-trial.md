@@ -20,6 +20,20 @@ python3 crates/ui-egui/examples/shared_bin_trial/run.py
 
 For an exact replay of a result posted on #1049, check out the commit linked in that result before building. The runner creates two bins, Cuts and Selects, with a 36-frame sequence in each. It prints the temporary project directory at startup, removes it on success, and leaves it available for diagnosis on failure. The interrupted-Save case deliberately terminates one of the editors the runner launched.
 
+## Bin access in a shared session
+
+Open a bin read-only to browse, select and play without reserving it. A bin with only readers shows **Unlocked**. **Shared** reserves write access for each editor who opens it that way. Within a shared bin, first selection reserves the item, and deselecting releases that item. The editor keeps shared access to the bin until closing it or choosing read-only.
+
+**Exclusive** reserves the whole bin for one writer. Other editors can open it read-only. An Exclusive request identifies any existing writer and leaves their access, selection and draft intact. Save keeps the writer’s access. Closing releases it after Save or Discard succeeds. Switching to read-only with outstanding edits requires a Save or Discard first.
+
+A disconnect releases write access once the storage server releases the session lock. A returning editor must reacquire access and select their edited items again to save a recovered draft. If another editor saved a different trim to the same reel, the draft stays available for offline recovery and the editor can explicitly discard it to reopen the saved cut. All writers must use the updated build. Close older shared sessions before opening the project with bin access.
+
+The desktop control command `projectPanel.openBin` accepts `access` values `readOnly`, `shared` and `exclusive`. Use `project.setBinAccess` with the bin ID to change access to an open bin. Run the two-editor access test against the same locally built binaries.
+
+```sh
+python3 crates/ui-egui/examples/shared_bin_trial/bin_access.py
+```
+
 ## What passes
 
 | Cases | What the reader should see |
