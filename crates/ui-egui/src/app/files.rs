@@ -65,13 +65,16 @@ impl FilmcraftApp {
                     r
                 })
             }
-            "file.open" => self.pick(FileDialog::OpenProject, |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                if let Some(asked) = crate::panels::clip_dialogs::ask_before_open(app, &path) {
-                    return asked;
-                }
-                app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string())
-            }),
+            "file.open" | "file.openSharedBinList" => {
+                let command = id.to_owned();
+                self.pick(FileDialog::OpenProject, move |app, paths| {
+                    let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                    if let Some(asked) = crate::panels::clip_dialogs::ask_before_open_command(app, &path, &command) {
+                        return asked;
+                    }
+                    app.session.execute(&command, json!({"path": path})).map_err(|e| e.to_string())
+                })
+            }
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 self.pick(FileDialog::open_files(&exts), |app, paths| {

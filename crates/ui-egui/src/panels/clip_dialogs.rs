@@ -116,8 +116,8 @@ fn rename_target(app: &FilmcraftApp) -> Option<Value> {
 pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     // Open Recent, the Home screen and a dropped project file ask before replacing unsaved
     // changes; File ▸ Open without a path picks the file first (see `ask_before_open`)
-    if id == "file.open" {
-        return params.get("path").and_then(Value::as_str).map(str::to_string).and_then(|path| ask_before_open(app, &path));
+    if matches!(id, "file.open" | "file.openSharedBinList") {
+        return params.get("path").and_then(Value::as_str).map(str::to_string).and_then(|path| ask_before_open_command(app, &path, id));
     }
     let empty = params.as_object().is_none_or(|m| m.is_empty());
     if !empty {
@@ -154,11 +154,19 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
 /// asked first, as for Close Project (#3843), and the project opens once the answer lets it.
 /// None when there is nothing unsaved, so the caller opens it now.
 pub fn ask_before_open(app: &mut FilmcraftApp, path: &str) -> Option<Result<Value, String>> {
+    ask_before_open_command(app, path, "file.open")
+}
+
+pub fn ask_before_open_command(app: &mut FilmcraftApp, path: &str, command: &str) -> Option<Result<Value, String>> {
     if !app.session.is_dirty() {
         return None;
     }
-    app.ui.clip_dialog =
-        Some(ClipDialogDraft { command: "file.open".into(), params: json!({"path": path}), info: asked_over(&app.session), error: String::new() });
+    app.ui.clip_dialog = Some(ClipDialogDraft {
+        command: "file.open".into(),
+        params: json!({"path": path, "sharedBinList": command == "file.openSharedBinList"}),
+        info: asked_over(&app.session),
+        error: String::new(),
+    });
     Some(Ok(json!({"dialog": "openProject"})))
 }
 
@@ -818,7 +826,8 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
     if command == "file.open"
         && let Some(path) = prompt.params["path"].as_str()
     {
-        match app.session.execute("file.open", json!({"path": path})) {
+        let open = if prompt.params["sharedBinList"] == true { "file.openSharedBinList" } else { "file.open" };
+        match app.session.execute(open, json!({"path": path})) {
             Ok(_) => edit_after_open(app, prompt),
             Err(e) => app.ui.status = e.to_string(),
         }

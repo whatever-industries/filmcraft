@@ -780,17 +780,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return Ok(Value::Null);
     }
     // File dialogs for commands that need a path.
-    if menu
-        && ((id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
-            || (id == "file.importImageSequence" && params.get("path").is_none())
-            || (id == "file.saveAs" && params.get("path").is_none())
-            || (id == "file.saveCopy" && params.get("path").is_none())
-            || (id == "file.open" && params.get("path").is_none())
-            || (id == "file.save" && params.get("path").is_none() && app.session.path.is_none())
-            || (id == "captions.import" && params.get("path").is_none())
-            || (id == "graphics.newFromFile" && params.get("path").is_none())
-            || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none()))
-    {
+    if menu && needs_file_dialog(id, &params, app.session.path.is_none()) {
         return app.file_dialog(id, &params);
     }
     // Stepping a frame or jumping to an edit point parks the playhead: playback stops, then the
@@ -825,6 +815,20 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+fn needs_file_dialog(id: &str, params: &Value, untitled: bool) -> bool {
+    if params.get("path").is_some() {
+        return false;
+    }
+    match id {
+        "file.import" => params.get("paths").is_none(),
+        "file.save" => untitled,
+        "file.importImageSequence" | "file.saveAs" | "file.saveCopy" | "file.open" | "file.openSharedBinList" | "captions.import" | "graphics.newFromFile" => {
+            true
+        }
+        _ => crate::EXPORT_SAVE_DIALOGS.iter().any(|(command, ..)| *command == id),
+    }
 }
 
 /// Commands that move the playhead a frame or to an edit point: playback stops where they land,

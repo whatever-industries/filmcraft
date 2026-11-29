@@ -40,7 +40,7 @@ pub fn save_relinked_source(path: &Path, expected: &str, owner: BinId, before: &
     if &allowed != after {
         return Err(invalid("relink changed unrelated source fields"));
     }
-    save_resident_records(path, expected, Some((owner, before, after)), None, None, None)
+    save_resident_records(path, expected, Some((owner, before, after)), None, None, None, false)
 }
 
 /// Publish the active timeline record and/or the current global view in one revision.
@@ -52,14 +52,24 @@ pub fn save_trimmed_sequence(
     next_id: Option<u64>,
 ) -> io::Result<RelinkSave> {
     if let Some((_, before, after)) = edit {
-        let mut allowed = before.clone();
-        allowed.kind = after.kind.clone();
-        if allowed != *after || before.as_sequence().is_none() {
-            return Err(invalid("expected the same sequence"));
-        }
-        after.as_sequence().ok_or_else(|| invalid("missing sequence"))?.check_bounds().map_err(invalid)?;
+        verify_sequence_edit(before, after)?;
     }
-    save_resident_records(path, expected, edit, view, next_id, None)
+    save_resident_records(path, expected, edit, view, next_id, None, false)
+}
+
+/// A shared edge trim retains every other immutable record reference from the locked head.
+pub fn save_shared_trim(path: &Path, expected: &str, owner: BinId, before: &ProjectItem, after: &ProjectItem) -> io::Result<RelinkSave> {
+    verify_sequence_edit(before, after)?;
+    save_resident_records(path, expected, Some((owner, before, after)), None, None, None, true)
+}
+
+fn verify_sequence_edit(before: &ProjectItem, after: &ProjectItem) -> io::Result<()> {
+    let mut allowed = before.clone();
+    allowed.kind = after.kind.clone();
+    if allowed != *after || before.as_sequence().is_none() {
+        return Err(invalid("expected the same sequence"));
+    }
+    after.as_sequence().ok_or_else(|| invalid("missing sequence"))?.check_bounds().map_err(invalid)
 }
 
 /// Splits can consume IDs even for segments removed by the extract. Preserve the
@@ -92,7 +102,7 @@ fn stage(folder: &Path, hash: &str, data: &[u8], written: &mut u64, read: &mut u
 /// The editor has only changed folder names or the placement of existing bins.
 pub fn save_directory(path: &Path, expected: &str, project: &Project, view: Option<&ProjectView>) -> io::Result<RelinkSave> {
     project.validate_directory().map_err(invalid)?;
-    save_resident_records(path, expected, None, view, None, Some(project))
+    save_resident_records(path, expected, None, view, None, Some(project), false)
 }
 
 pub(crate) fn apply_directory(envelope: &mut serde_json::Value, project: &Project) -> io::Result<()> {
@@ -116,6 +126,7 @@ fn save_resident_records(
     view: Option<&ProjectView>,
     next_id: Option<u64>,
     organization: Option<&Project>,
+    carry_unedited: bool,
 ) -> io::Result<RelinkSave> {
     let folder = folder(path)?;
     let _guard = revisions::writer(folder)?;
@@ -123,6 +134,9 @@ fn save_resident_records(
     let directory = FolderDirectory::open(path)?;
     if directory.revision != expected || directory.envelope["schema_version"] != SCHEMA_VERSION {
         return Err(invalid("unsupported or stale source revision"));
+    }
+    if carry_unedited {
+        super::index::shared_listing(path, &directory).map_err(invalid)?;
     }
     if let Some((owner, before, _)) = edit {
         let owners: BTreeSet<_> = directory
@@ -143,6 +157,14 @@ fn save_resident_records(
     let mut bytes_read = base.len() as u64 + directory.bytes_read;
     let mut backed_up_bins = BTreeSet::new();
     for (id, hash) in &mut next.items {
+        if carry_unedited && edit.is_some_and(|(_, item, _)| item.id.0 != *id) {
+            let meta = std::fs::symlink_metadata(folder.join(&*hash))?;
+            if !meta.is_file() {
+                return Err(invalid("expected a regular immutable item record"));
+            }
+            remaining = remaining.checked_sub(meta.len()).ok_or_else(|| invalid("project exceeds the record budget"))?;
+            continue;
+        }
         let bytes = verified_bytes(folder, hash, &mut remaining)?;
         bytes_read += bytes.len() as u64;
         if let Some((owner, before, after)) = edit.filter(|(_, before, _)| before.id.0 == *id) {
@@ -198,7 +220,7 @@ fn save_resident_records(
     if folder.join(expected).try_exists()? {
         bytes_read += base.len() as u64;
     }
-    let revision = revisions::commit(
+    let (revision, listing_bytes) = revisions::commit(
         folder,
         &base,
         &prior,
@@ -211,6 +233,7 @@ fn save_resident_records(
             Ok(())
         },
     )?;
+    bytes_written += listing_bytes;
     let maintenance_warning = retention::after_publication(folder, &revision, &next).err().map(|e| e.to_string());
     Ok(RelinkSave { revision, bytes_read, bytes_written, maintenance_warning })
 }

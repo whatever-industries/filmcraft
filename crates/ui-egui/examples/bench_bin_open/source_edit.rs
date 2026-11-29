@@ -99,6 +99,7 @@ impl SourceEdit {
             return self.clear_checkpoint();
         }
         let draft = RelinkDraft {
+            shared_bin_list: false,
             manifest: self.path.clone(),
             base_revision: self.revision.clone(),
             saved: self.saved.clone().ok_or("missing source before-image")?,

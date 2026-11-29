@@ -2095,8 +2095,20 @@ fn build() -> Vec<CommandSpec> {
             Ok(r)
         }),
         cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str}"#, always, |s, p| {
-            let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
-            open_project(s, &path)
+            let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?;
+            open_project(s, path)
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        cmd!("file.openSharedBinList", "Open Shared Bin List…", ["File"], None, r#"{"path":str}"#, always, |s, p| {
+            if !s.allow_project_folders {
+                return Err(bad("file.openSharedBinList", "shared bins require a local desktop editor"));
+            }
+            let path = str_p(p, "path").ok_or_else(|| bad("file.openSharedBinList", "need `path`"))?;
+            let (folder, loaded) = crate::folder_edit::warm::WarmFolder::open_bin_list(std::path::Path::new(path))?;
+            let revision = folder.revision.clone();
+            let mut result = install_loaded_project(s, path, loaded, |s| s.warm_folder = Some(folder));
+            result["folderRevision"] = json!(revision);
+            Ok(result)
         }),
         #[cfg(not(target_arch = "wasm32"))]
         cmd!(
@@ -5502,16 +5514,20 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
 /// JSON description of the project (bins, items) for agents.
 pub fn inspect_project(s: &Session) -> Value {
     let p = &s.project;
-    fn bin(b: &filmcraft_project::Bin, p: &filmcraft_project::Project) -> Value {
+    fn bin(b: &filmcraft_project::Bin, s: &Session) -> Value {
         json!({
             "id": b.id.0,
             "name": b.name,
             "children": b.children.iter().map(|c| match c {
                 filmcraft_project::BinEntry::Item(i) => {
-                    let it = p.item(*i);
+                    let it = s.project.item(*i);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if it.is_none() && s.shared_bin_list() {
+                        return json!({"item": i.0, "name": s.bin_listing_name(*i), "type": s.bin_listing_type(*i), "duration": null, "label": null, "customLabelColor": null});
+                    }
                     json!({"item": i.0, "name": it.map(|x| x.name.clone()), "type": it.map(|x| x.type_label()), "duration": it.map(|x| x.duration().0), "label": it.map(|x| x.label.name()), "customLabelColor": it.and_then(|x| x.custom_label_color)})
                 }
-                filmcraft_project::BinEntry::Bin(b) => bin(b, p),
+                filmcraft_project::BinEntry::Bin(b) => bin(b, s),
             }).collect::<Vec<_>>()
         })
     }
@@ -5520,7 +5536,7 @@ pub fn inspect_project(s: &Session) -> Value {
         "path": s.path,
         "dirty": s.is_dirty(),
         "revision": s.revision,
-        "root": bin(&p.root, p),
+        "root": bin(&p.root, s),
         "activeSequence": s.state.active_sequence.map(|i| i.0),
         "sourceItem": s.state.source_item.map(|i| i.0),
     })

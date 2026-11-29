@@ -139,6 +139,14 @@ impl Session {
         let mut tx = self.shared_transaction()?;
         self.refresh_shared_head()?;
         let id = self.shared_ref()?.id;
+        if self.shared_bin_list() {
+            if !self.shared_ref()?.reacquire.is_empty() {
+                return Err(fail("select your edited reel again before saving"));
+            }
+            let saved = self.save_warm(None)?;
+            self.publish_preview(&mut tx)?;
+            return Ok(saved);
+        }
         let candidate = self.reviewed_project(params, &tx.state.peers[&id].selected, None)?;
         let path = self.path.clone().ok_or_else(|| fail("missing shared project path"))?;
         let result = self.save_folder_project(&path, candidate)?;

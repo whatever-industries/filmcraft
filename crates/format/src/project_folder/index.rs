@@ -1,7 +1,6 @@
 //! Derived, revision-pinned name and relink impact index.
 use super::{FolderDirectory, IndexResult as Result, Reader};
 use crate::MAX_PROJECT_BYTES;
-use filmcraft_media::reader::read_regular_file_bounded;
 use filmcraft_project::{ItemId, ProjectItem};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,6 +12,8 @@ use std::{
 #[derive(Serialize, Deserialize)]
 pub struct Label {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<String>,
     pub sequence: bool,
     // Older checksummed indexes are still readable. Refresh them once to classify every record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,7 +53,14 @@ impl From<&ProjectItem> for Label {
             }
             _ => ImpactRecord::Other,
         };
-        Self { max_id: Some(item.max_id()), impact: Some(impact), name: item.name.clone(), sequence: item.as_sequence().is_some(), class: Some(class) }
+        Self {
+            item_type: Some(item.type_label().into()),
+            max_id: Some(item.max_id()),
+            impact: Some(impact),
+            name: item.name.clone(),
+            sequence: item.as_sequence().is_some(),
+            class: Some(class),
+        }
     }
 }
 
@@ -73,7 +81,7 @@ impl Index {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        let index: Self = serde_json::from_slice(&read_regular_file_bounded(path, MAX_PROJECT_BYTES)?)?;
+        let index: Self = serde_json::from_slice(&super::read_member(path, MAX_PROJECT_BYTES)?)?;
         if let Some(checksum) = &index.checksum {
             if *checksum != index.digest()? || !index.keys.keys().eq(index.labels.keys()) {
                 return Err("damaged name index; rebuild from the published project".into());
@@ -251,4 +259,46 @@ pub fn warm_index(path: &Path, root: &Path, reader: &Reader) -> Result<Index> {
         return Err("full editor required: the impact index is stale or incomplete".into());
     }
     Ok(index)
+}
+
+// Alternate slots so an interrupted Save cannot invalidate the published head.
+// A missing listing on an older folder leaves ordinary editing available.
+fn listing_path(folder: &Path, manifest: &super::Manifest) -> PathBuf {
+    let slot = manifest.revision.as_ref().map_or(0, |r| r.number % 2);
+    folder.join(format!("bin-list-{slot}.json"))
+}
+
+pub(super) fn publish_listing(folder: &Path, manifest: &super::Manifest, revision: &str, prior: Option<(&super::Manifest, &str)>) -> io::Result<u64> {
+    let old = if let Some((previous, expected)) = prior {
+        let source = listing_path(folder, previous);
+        // Full editors can still save an older or damaged listing's project.
+        // Only a shared bin-list open requires this derived data.
+        let Ok(old) = Index::read(&source) else { return Ok(0) };
+        if old.manifest != expected || old.checksum.is_none() {
+            return Ok(0);
+        }
+        Some(old)
+    } else {
+        None
+    };
+    let directory = FolderDirectory::from_manifest(folder.to_owned(), manifest.clone(), revision.into(), 0)?;
+    let (index, ..) = Index::build(&directory, old).map_err(super::invalid)?;
+    let bytes = index.bytes().map_err(super::invalid)?;
+    crate::atomic_write_no_follow(&listing_path(folder, manifest), &bytes)?;
+    Ok(bytes.len() as u64)
+}
+
+pub fn shared_listing(path: &Path, directory: &FolderDirectory) -> Result<Index> {
+    let folder = path.parent().ok_or("missing project folder")?;
+    for slot in [0, 1] {
+        let path = folder.join(format!("bin-list-{slot}.json"));
+        if let Ok(index) = Index::read(&path)
+            && index.checksum.is_some()
+            && index.manifest == directory.revision
+            && index.keys.iter().map(|(id, key)| (*id, key.as_str())).eq(directory.item_keys())
+        {
+            return Ok(index);
+        }
+    }
+    Err("shared bin listing is missing, damaged or stale; open normally or convert a fresh project".into())
 }

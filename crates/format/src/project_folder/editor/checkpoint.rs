@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+mod cloned;
 mod relink;
 
 const RECORDS: &str = "checkpoint-records";
@@ -50,8 +52,16 @@ struct Index {
     locations: Vec<Extent>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClonedIndex {
+    cloned_records: Manifest,
+}
+
 #[derive(Default)]
 pub struct CheckpointStore {
+    #[cfg(target_os = "macos")]
+    clones: BTreeMap<String, FileStamp>,
     previous: Option<Arc<Project>>,
     item_hashes: BTreeMap<u64, String>,
     live: BTreeMap<String, Extent>,
@@ -70,6 +80,10 @@ pub struct CheckpointWrite {
 
 fn directory(session: &Path, create: bool) -> io::Result<PathBuf> {
     let dir = session.join(RECORDS);
+    checked_directory(dir, create)
+}
+
+fn checked_directory(dir: PathBuf, create: bool) -> io::Result<PathBuf> {
     if create {
         match fs::create_dir(&dir) {
             Ok(()) => {}
@@ -90,7 +104,19 @@ pub fn load_checkpoint(session: &Path, root: &str) -> io::Result<Loaded> {
     if digest(&bytes) != root {
         return Err(invalid("damaged recovery manifest"));
     }
-    let index: Index = serde_json::from_slice(&bytes)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Storage {
+        Packed(Index),
+        Cloned(ClonedIndex),
+    }
+    let index = match serde_json::from_slice(&bytes)? {
+        Storage::Packed(index) => index,
+        Storage::Cloned(index) => {
+            let source = checked_directory(dir.join("cloned-records"), false)?;
+            return compatible_document(join(crate::project_folder::read_records(&source, &index.cloned_records)?)?);
+        }
+    };
     if index.locations.len() != 1 + index.records.bins.len() + index.records.items.len() {
         return Err(invalid("missing checkpoint locations"));
     }

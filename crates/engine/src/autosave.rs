@@ -731,6 +731,7 @@ struct Snapshot {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct ItemDraft {
+    pub shared_bin_list: bool,
     pub manifest: PathBuf,
     pub base_revision: String,
     pub saved: filmcraft_project::ProjectItem,
@@ -747,7 +748,7 @@ impl ItemDraft {
     fn snapshot(self) -> io::Result<Snapshot> {
         use filmcraft_format::project_folder::FolderSnapshot;
         use filmcraft_project::MediaRef;
-        let Self { manifest, base_revision, saved, working, next_id, revision } = self;
+        let Self { manifest, base_revision, saved, working, next_id, revision, .. } = self;
         // The records are immutable. Reading a pinned snapshot leaves the writer lock
         // available when a rotating Auto Save precedes the first recovery checkpoint.
         let (snapshot, mut loaded) = FolderSnapshot::open(&manifest)?;
@@ -1396,6 +1397,12 @@ impl Worker {
                 publish_checkpoint_meta(&self.session_dir, &mut meta, root, bytes)
             };
             let written = if draft.saved.as_sequence().is_some() {
+                #[cfg(target_os = "macos")]
+                if draft.shared_bin_list {
+                    let written =
+                        self.checkpoints.publish_shared_trim(&self.session_dir, &draft.manifest, &draft.base_revision, &draft.saved, &draft.working, marker)?;
+                    return Ok(Self::checkpoint_metrics(&self.events, &self.session_dir, written));
+                }
                 self.checkpoints.publish_trim(&self.session_dir, &draft.manifest, &draft.base_revision, (&draft.saved, &draft.working), draft.next_id, marker)
             } else {
                 self.checkpoints.publish_relink(&self.session_dir, &draft.manifest, &draft.base_revision, &draft.saved, &draft.working, marker)

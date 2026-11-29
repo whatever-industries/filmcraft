@@ -49,7 +49,7 @@ Headless clients use `project.closeSharedBin` with the bin ID and a `decision` o
 
 ## Trial scope
 
-Both writers opt in through **File → Join Shared Bin Trial**. The first selection of a clip or sequence in a bin holds that item until it is released. The trial covers names, labels, metadata, and trimming a selected sequence. Joining currently loads the modular document into memory. Two computers sharing a network volume still need separate testing for locking and connection loss.
+Both writers opt in through **File → Join Shared Bin Trial**. The first selection of a clip or sequence in a bin holds that item until it is released. The trial covers names, labels, metadata, and trimming a selected sequence. Using the regular Open Project command before joining loads the full modular document. The twelve-reel trial below uses the shared bin list. Two computers sharing a network volume still need separate testing for locking and connection loss.
 
 ### Trying an SMB share
 
@@ -60,3 +60,17 @@ For a disconnect rehearsal, have Alice rename a selected clip and confirm her lo
 Check offline recovery separately. After confirming a shared-session checkpoint, isolate the share and terminate Alice’s editor. Start a fresh editor with her local recovery data while the project path is unavailable. The recovered copy should contain her rename, show Unsaved, and have no project path. After reconnecting the share, verify the saved project still has its original name.
 
 In the local Mac–Ubuntu VM rehearsal on 2026-11-28, a fresh editor reopened Bob’s saved note and Alice’s later rename together. With the share offline, a fresh guest editor recovered Alice’s checkpoint as an Unsaved copy, and the original kept its saved name. Both editors used mounted SMB paths. Separate physical computers remain to be tested.
+
+### Two editors on the twelve-reel fixture
+
+Use **File → Open Shared Bin List…** to open a newly converted modular project, then **File → Join Shared Bin Trial** in each editor. Open the Reels bin and double-click a different sequence in each window. The bin list uses the names, types and saved order from conversion. Each editor loads its chosen timeline and required sources on demand. Global Save publishes the trim against the current shared revision and preserves the other editor’s work and the saved project view.
+
+With the two trial binaries built as above, run this from the Projects-drive handoff checkout:
+
+```sh
+python3 crates/ui-egui/examples/shared_bin_trial/feature_reels.py ../fixtures/feature-24000.fcproj
+```
+
+The test uses fresh profiles and a fresh conversion for each Save order. Alice trims one frame from Reel 01 and Bob trims two frames from Reel 02. A separate native editor reopens the project after each Save. The runner checks the changed item digests, traces timeline payload reads and checks each writer’s resident sequence IDs. The runner waits for both background checkpoints while the edits are Unsaved and reopens a copy of Alice’s checkpoint with the original project path unavailable. The missing-listing case also puts every timeline file behind a macOS sandbox read denial.
+
+This trial covers browsing, trimming, receiving a peer’s saved revision and global Save. On a local macOS volume that supports copy-on-write file clones, the shared checkpoint clones unchanged records into the recovery directory and writes the edited reel. Recovery verifies the captured records by digest. Cross-volume and non-cloning storage use the existing complete streaming checkpoint and can read other timelines. A rotating full-project Auto Save also materializes a complete document. Two-computer shared-storage validation remains open.

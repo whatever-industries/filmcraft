@@ -159,7 +159,7 @@ pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut wri
         if p.try_exists()? { Ok(()) } else { write(p, b) }
     })?;
     let transfers = Transfers { backed_up_bins: changed_bins(&previous, &next, &bins, attached), ..Default::default() };
-    let saved =
+    let (saved, _) =
         commit(folder, &previous_bytes, &previous, &mut next, transfers, |candidate| assemble(folder, candidate, &folder.join(ROOT)).map(|_| ()), write)?;
     if saved != expected
         && let Err(error) = super::retention::after_publication(folder, &saved, &next)
@@ -187,7 +187,7 @@ pub(super) fn commit(
     transfers: Transfers,
     verify: impl FnOnce(&Manifest) -> io::Result<()>,
     mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<String> {
+) -> io::Result<(String, u64)> {
     let base = digest(previous_bytes);
     if previous.envelope == next.envelope
         && previous.items == next.items
@@ -197,7 +197,7 @@ pub(super) fn commit(
         && transfers.backups.is_empty()
         && transfers.arrivals.is_empty()
     {
-        return Ok(base.to_owned());
+        return Ok((base, 0));
     }
     let prior = previous.revision.as_ref();
     let number = prior.map_or(0, |r| r.number).checked_add(1).ok_or_else(|| invalid("revision limit reached"))?;
@@ -220,6 +220,8 @@ pub(super) fn commit(
         return Err(invalid("revision manifest exceeds size limit"));
     }
     verify(next)?;
+    let revision = digest(&bytes);
+    let listing_bytes = super::index::publish_listing(folder, next, &revision, Some((previous, &base)))?;
     let archive = folder.join(&base);
     if archive.try_exists()? {
         if read_member(&archive, MANIFEST_LIMIT)? != previous_bytes {
@@ -231,7 +233,7 @@ pub(super) fn commit(
     #[cfg(unix)]
     crate::atomic::sync_directory(folder)?;
     write(&folder.join(ROOT), &bytes)?;
-    Ok(digest(&bytes))
+    Ok((revision, listing_bytes))
 }
 
 // Bin membership and the payload digests already exist in memory during a save.

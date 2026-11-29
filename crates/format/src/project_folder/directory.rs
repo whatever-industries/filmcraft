@@ -66,7 +66,7 @@ impl FolderDirectory {
         Self::from_manifest(folder.to_owned(), manifest, revision.to_owned(), 0)
     }
 
-    fn from_manifest(folder: PathBuf, mut manifest: Manifest, revision: String, manifest_bytes: u64) -> io::Result<Self> {
+    pub(super) fn from_manifest(folder: PathBuf, mut manifest: Manifest, revision: String, manifest_bytes: u64) -> io::Result<Self> {
         check_manifest(&manifest)?;
         let mut remaining = MAX_PROJECT_BYTES;
         let envelope = load_payload(&folder, &manifest.envelope, &mut remaining)?;

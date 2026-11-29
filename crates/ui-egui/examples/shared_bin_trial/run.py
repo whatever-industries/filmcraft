@@ -73,7 +73,7 @@ def make_project():
 
 
 class App:
-    def __init__(self, name, data=None):
+    def __init__(self, name, data=None, launch_prefix=()):
         self.token = secrets.token_hex(32)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -83,6 +83,7 @@ class App:
         self.log = open(root / (name + ".log"), "w")
         self.proc = subprocess.Popen(
             [
+                *launch_prefix,
                 binary_dir / "filmcraft",
                 "--empty",
                 "--no-recover",

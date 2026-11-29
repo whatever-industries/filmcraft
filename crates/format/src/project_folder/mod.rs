@@ -24,7 +24,7 @@ mod paths;
 mod publication;
 mod recovery;
 mod relinked_source;
-pub use relinked_source::{RelinkSave, lock_source_revision, save_directory, save_relinked_source, save_trimmed_sequence};
+pub use relinked_source::{RelinkSave, lock_source_revision, save_directory, save_relinked_source, save_shared_trim, save_trimmed_sequence};
 mod retention;
 mod revisions;
 pub use retention::{RetentionPolicy, RetentionPreview, configure_retention, keep_version, preview_retention, prune_history, retention_policy};
@@ -120,6 +120,11 @@ fn digest(data: &[u8]) -> String {
 }
 
 fn read_member(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    if log::log_enabled!(target: "filmcraft_format::record_reads", log::Level::Trace)
+        && let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| is_digest(n))
+    {
+        log::trace!(target: "filmcraft_format::record_reads", "read record {name}");
+    }
     // On the Mac hosting an SMB share, a nonblocking open can return WouldBlock
     // while the server recalls a client lease. Keep the same checks on every try.
     let mut delays = [10, 25, 50, 100, 200, 400, 800].into_iter();
@@ -356,6 +361,7 @@ pub fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]
         return Err(invalid("manifest exceeds the folder layout's size limit"));
     }
     assemble(folder, &manifest, &root)?;
+    index::publish_listing(folder, &manifest, &digest(&bytes), None)?;
     #[cfg(unix)]
     crate::atomic::sync_directory(folder)?;
     write_new(&root, &bytes)

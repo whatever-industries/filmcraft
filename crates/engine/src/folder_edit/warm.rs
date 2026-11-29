@@ -23,6 +23,7 @@ fn error(e: impl std::fmt::Display) -> EngineError {
 
 pub(crate) struct WarmFolder {
     reader: Reader,
+    pub(super) bin_list: bool,
     index: Index,
     manifest: PathBuf,
     pub revision: String,
@@ -63,6 +64,7 @@ impl WarmFolder {
         Ok((
             Self {
                 reader,
+                bin_list: false,
                 index,
                 manifest,
                 revision,
@@ -76,6 +78,51 @@ impl WarmFolder {
         ))
     }
 
+    pub fn open_bin_list(path: &Path) -> Result<(Self, Loaded)> {
+        let manifest = std::path::absolute(path).map_err(error)?;
+        let mut reader = Reader::open(&manifest).map_err(error)?;
+        let revision = reader.directory.revision.clone();
+        let _guard = lock_source_revision(&manifest, &revision).map_err(error)?;
+        let index = filmcraft_format::project_folder::index::shared_listing(&manifest, &reader.directory).map_err(error)?;
+        let mut loaded = reader.take_loaded().map_err(error)?;
+        loaded.view = None;
+        let folder = Self {
+            revision,
+            manifest,
+            index,
+            view: reader.view.clone(),
+            reader,
+            bin_list: true,
+            saved_directory: loaded.project.modular_directory.clone(),
+            saved_next_id: None,
+            edited_item: None,
+            cleanup: None,
+        };
+        Ok((folder, loaded))
+    }
+
+    pub(super) fn refresh_bin_list(&mut self, resident: &Project) -> Result<bool> {
+        if filmcraft_format::project_folder::FolderDirectory::published_revision(&self.manifest).map_err(error)? == self.revision {
+            return Ok(false);
+        }
+        let (next, loaded) = Self::open_bin_list(&self.manifest)?;
+        if loaded.project.root != resident.root
+            || loaded.project.settings != resident.settings
+            || loaded.project.modular_directory != resident.modular_directory
+        {
+            return Err(error("the project settings or bin organization changed; reopen the shared bin list"));
+        }
+        for id in resident.items.keys() {
+            if self.index.keys.get(id) != next.index.keys.get(id) {
+                return Err(error("a resident item changed; review the saved version before continuing"));
+            }
+        }
+        self.index = next.index;
+        self.reader = next.reader;
+        self.revision = next.revision;
+        Ok(true)
+    }
+
     pub fn sequence_name(&self, id: ItemId) -> Option<&str> {
         self.index.labels.get(&id).filter(|l| l.sequence).map(|l| l.name.as_str())
     }
@@ -84,6 +131,7 @@ impl WarmFolder {
         let (_, saved) = self.edited_item.as_ref()?;
         let working = project.item(saved.id)?;
         (working != saved).then(|| ItemDraft {
+            shared_bin_list: self.bin_list,
             manifest: self.manifest.clone(),
             base_revision: self.revision.clone(),
             saved: saved.clone(),
@@ -107,8 +155,45 @@ impl Session {
         self.warm_folder.is_some()
     }
 
+    pub fn shared_bin_list(&self) -> bool {
+        self.warm_folder.as_ref().is_some_and(|w| w.bin_list)
+    }
+
+    pub fn bin_listing_name(&self, id: ItemId) -> Option<&str> {
+        self.warm_folder.as_ref().filter(|w| w.bin_list)?.index.labels.get(&id).map(|label| label.name.as_str())
+    }
+
+    pub fn bin_listing_type(&self, id: ItemId) -> Option<&str> {
+        self.warm_folder.as_ref().filter(|w| w.bin_list)?.index.labels.get(&id)?.item_type.as_deref()
+    }
+
+    pub fn bin_listing_is_sequence(&self, id: ItemId) -> bool {
+        self.warm_folder.as_ref().filter(|w| w.bin_list).is_some_and(|w| w.sequence_name(id).is_some())
+    }
+
     pub(crate) fn prepare_warm_command(&mut self, id: &str, p: &Value) -> Result<()> {
         let Some(w) = &self.warm_folder else { return Ok(()) };
+        if w.bin_list {
+            match id {
+                "file.open"
+                | "file.openSharedBinList"
+                | "project.joinShared"
+                | "project.sharedStatus"
+                | "project.binStatus"
+                | "project.directory"
+                | "project.select"
+                | "state.inspect"
+                | "sequence.inspect"
+                | "project.inspect"
+                | "project.deselectAll"
+                | "file.autoSaveStatus"
+                | "file.autoSaveNow"
+                | "project.disconnectShared"
+                | "project.reconnectShared" => return Ok(()),
+                "file.save" | "timeline.trim" | "sequence.open" | "timeline.select" | "playhead.set" if self.shared_session_connected() => {}
+                _ => return Err(error(format!("{id} is unavailable in the shared reel trial"))),
+            }
+        }
         match id {
             "edit.undo" | "edit.redo"
                 if w.edited_item.is_some() && {
@@ -218,7 +303,7 @@ impl Session {
     }
 
     pub fn prepare_bin_view(&mut self, id: BinId) -> Result<()> {
-        if self.warm_folder.is_none() {
+        if self.warm_folder.is_none() || self.shared_bin_list() {
             return Ok(());
         }
         let ids = self
@@ -309,6 +394,9 @@ impl Session {
 
     pub(crate) fn promote_warm_folder(&mut self) -> Result<()> {
         let Some(w) = &self.warm_folder else { return Ok(()) };
+        if w.bin_list {
+            return Err(error("this operation requires opening the project normally"));
+        }
         let _guard = w.lock()?;
         let (mut snapshot, loaded) = FolderSnapshot::open(&w.manifest).map_err(error)?;
         let mut base = loaded.project;
@@ -368,7 +456,7 @@ impl Session {
         let mut bytes = 0;
         let mut warning = None;
         let mut resolved = true;
-        let view = (bin.is_none() && current_view != w.view).then_some(&current_view);
+        let view = (!w.bin_list && bin.is_none() && current_view != w.view).then_some(&current_view);
         let organization = self.project.modular_directory != w.saved_directory;
         if organization && bin.is_none() {
             let change = filmcraft_format::project_folder::save_directory(&w.manifest, &w.revision, &self.project, view).map_err(error)?;
@@ -385,7 +473,9 @@ impl Session {
             && working != saved
         {
             if bin.is_none_or(|id| id == *owner) {
-                let saved_change = if saved.as_sequence().is_some() {
+                let saved_change = if w.bin_list {
+                    filmcraft_format::project_folder::save_shared_trim(&w.manifest, &w.revision, *owner, saved, working)
+                } else if saved.as_sequence().is_some() {
                     save_trimmed_sequence(&w.manifest, &w.revision, Some((*owner, saved, working)), view, w.saved_next_id.map(|_| self.project.next_id))
                 } else {
                     save_relinked_source(&w.manifest, &w.revision, *owner, saved, working)
@@ -410,7 +500,17 @@ impl Session {
             }
             w.view = current_view;
         }
-        if bytes > 0
+        if w.bin_list && bytes > 0 {
+            let (next, _) =
+                WarmFolder::open_bin_list(&w.manifest).map_err(|e| EngineError::BinPublished { revision: w.revision.clone(), message: e.to_string() })?;
+            if next.revision != w.revision {
+                return Err(EngineError::BinPublished { revision: w.revision.clone(), message: "a newer revision was published during refresh".into() });
+            }
+            w.reader = next.reader;
+            w.index = next.index;
+        }
+        if !w.bin_list
+            && bytes > 0
             && (organization || w.edited_item.as_ref().is_some_and(|(_, item)| item.as_sequence().is_some()))
             && let Some(cache) = &self.warm_cache
             && let Err(e) = filmcraft_format::project_folder::index::refresh_saved_trim(&w.manifest, cache, &prior_revision, &w.revision)
@@ -424,6 +524,9 @@ impl Session {
                 worker.clear_relink_checkpoint().map_err(|message| EngineError::BinPublished { revision: w.revision.clone(), message })?;
             }
             w.cleanup = None;
+            if w.bin_list {
+                w.edited_item = None;
+            }
         }
         let mut result = json!({"bytes":bytes,"retentionWarning":warning,"folderRevision":w.revision});
         if let Some(id) = bin {

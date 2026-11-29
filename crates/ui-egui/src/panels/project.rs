@@ -595,6 +595,31 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, actions
     ui.painter().rect_filled(content, 4.0, t.panel_bg.gamma_multiply(0.92));
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt((&pre, "content")));
     cui.set_clip_rect(content.intersect(ui.clip_rect()));
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.session.shared_bin_list() {
+        egui::ScrollArea::vertical().show(&mut cui, |ui| {
+            if let Some(bin) = app.session.project.root.find_bin(v.bin) {
+                for entry in &bin.children {
+                    let filmcraft_project::BinEntry::Item(id) = entry else { continue };
+                    let Some(name) = app.session.bin_listing_name(*id) else { continue };
+                    if !name.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let selected = app.session.state.project_selection.contains(id);
+                    let response = ui.selectable_label(selected, name);
+                    app.auto.add_response(&format!("{pre}.item.{}", id.0), &response, name);
+                    if response.clicked() || response.double_clicked() {
+                        response.request_focus();
+                        actions.push(("project.select".into(), json!({"items":[id]})));
+                        if app.session.bin_listing_is_sequence(*id) && (response.double_clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                            actions.push(("sequence.open".into(), json!({"item":id})));
+                        }
+                    }
+                }
+            }
+        });
+        return;
+    }
     match v.mode {
         ViewMode::List => crate::panels::project_views::list_view(app, &mut cui, content, v, &filter, actions),
         ViewMode::Icon => crate::panels::project_views::icon_view(app, &mut cui, content, v, &filter, actions),
@@ -662,6 +687,10 @@ fn count_items(app: &FilmcraftApp, bin: BinId) -> usize {
     let mut ids = Vec::new();
     if let Some(b) = app.session.project.root.find_bin(bin) {
         b.all_items(&mut ids);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.session.shared_bin_list() {
+        return ids.iter().filter(|id| app.session.bin_listing_name(**id).is_some()).count();
     }
     ids.iter().filter(|i| app.session.project.item(**i).is_some_and(|it| filmcraft_engine::project_panel::listed(&app.session.project, it))).count()
 }

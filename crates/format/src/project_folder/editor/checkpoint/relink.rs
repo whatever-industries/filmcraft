@@ -18,7 +18,7 @@ fn checked_item(item: ProjectItem) -> io::Result<ProjectItem> {
     project.items.remove(&id).ok_or_else(|| invalid("missing checkpoint item"))
 }
 
-fn edited_bytes(directory: &FolderDirectory, original: &[u8], saved: &ProjectItem, working: &ProjectItem) -> io::Result<Vec<u8>> {
+pub(super) fn edited_bytes(directory: &FolderDirectory, original: &[u8], saved: &ProjectItem, working: &ProjectItem) -> io::Result<Vec<u8>> {
     let before = checked_item(directory.decode_item(saved.id, original)?)?;
     if before != *saved || working.id != saved.id {
         return Err(invalid("item differs from saved before-image"));

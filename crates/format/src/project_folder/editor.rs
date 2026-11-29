@@ -364,7 +364,7 @@ impl FolderSnapshot {
             .selected_bin
             .map(|id| [id].into_iter().collect())
             .unwrap_or_else(|| revisions::changed_bins(&prior, &next, &after_bins.0, revisions::changed_attachments(&old_meta, &new_meta)));
-        let revision = revisions::commit(
+        let (revision, listing_bytes) = revisions::commit(
             folder,
             &prior_bytes,
             &prior,
@@ -382,7 +382,7 @@ impl FolderSnapshot {
             },
         )?;
         let files = hashes(&next).filter_map(|hash| delta.files.get_key_value(hash).map(|(k, v)| (k.clone(), *v))).collect();
-        let bytes = delta.bytes;
+        let bytes = delta.bytes + listing_bytes;
         let changed = revision != self.revision;
         self.total_bin_backups = next.revision.as_ref().map_or(0, |r| r.total_bin_backups);
         let maintenance_warning = if changed { self.schedule_retention().err().map(|e| e.to_string()) } else { None };

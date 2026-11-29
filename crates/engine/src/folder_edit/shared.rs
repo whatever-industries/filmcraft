@@ -68,17 +68,18 @@ impl Session {
         if self.shared.is_some() {
             return Err(fail("already in a shared session"));
         }
-        self.promote_warm_folder()?;
-        let folder = self.folder()?;
+        if !self.shared_bin_list() {
+            self.promote_warm_folder()?;
+        }
         if self.is_dirty() {
             return Err(fail("save or discard local edits before joining"));
         }
-        let path = folder.snapshot.directory().map_err(fail)?.join(filmcraft_format::project_folder::ROOT);
+        let path = std::path::absolute(self.path.as_deref().ok_or_else(|| fail("missing project path"))?).map_err(fail)?;
         let name = p["name"].as_str().unwrap_or("").trim();
         if name.len() > 80 || name.chars().any(char::is_control) {
             return Err(fail("invalid editor name"));
         }
-        let directory = folder.snapshot.directory().map_err(fail)?;
+        let directory = path.parent().ok_or_else(|| fail("missing project folder"))?;
         #[cfg(target_os = "macos")]
         mac_share::check_route(directory)?;
         let mut tx = Transaction::open(directory, None)?;
@@ -133,7 +134,11 @@ impl Session {
     }
 
     pub(crate) fn disconnect_shared(&mut self, _: &Value) -> Result<Value> {
-        let changed = self.folder()?.project.items.iter().filter(|(id, i)| self.project.item(**id) != Some(*i)).map(|(id, _)| *id).collect();
+        let changed = if let Some(w) = self.warm_folder.as_ref().filter(|w| w.bin_list) {
+            w.edited_item.iter().filter(|(_, i)| self.project.item(i.id) != Some(i)).map(|(_, i)| i.id).collect()
+        } else {
+            self.folder()?.project.items.iter().filter(|(id, i)| self.project.item(**id) != Some(*i)).map(|(id, _)| *id).collect()
+        };
         let peer = self.shared_mut()?;
         peer.lifetime = None;
         peer.visible.clear();
@@ -149,7 +154,7 @@ impl Session {
         if peer.lifetime.is_some() {
             return Err(fail("already connected"));
         }
-        let directory = self.folder()?.snapshot.directory().map_err(fail)?;
+        let directory = peer.path.parent().ok_or_else(|| fail("missing project folder"))?;
         #[cfg(target_os = "macos")]
         mac_share::check_route(directory)?;
         let mut tx = Transaction::open(directory, None)?;
@@ -170,7 +175,7 @@ impl Session {
         if peer.lifetime.is_none() {
             return Err(fail("disconnected; your draft is preserved"));
         }
-        let result = Transaction::open(self.folder()?.snapshot.directory().map_err(fail)?, Some((&peer.lineage, peer.id))).and_then(|tx| {
+        let result = Transaction::open(peer.path.parent().ok_or_else(|| fail("missing project folder"))?, Some((&peer.lineage, peer.id))).and_then(|tx| {
             if tx.state.lineage == peer.lineage && tx.state.peers.contains_key(&peer.id) { Ok(tx) } else { Err(fail("shared session expired")) }
         });
         // A failed transaction-lock acquisition cannot establish that our
@@ -184,6 +189,13 @@ impl Session {
     }
 
     fn refresh_shared_head(&mut self) -> Result<()> {
+        if let Some(w) = self.warm_folder.as_mut().filter(|w| w.bin_list) {
+            if w.refresh_bin_list(&self.project)? {
+                self.bump_view();
+                self.sync_persistence();
+            }
+            return Ok(());
+        }
         let folder = self.folder()?;
         let path = &self.shared_ref()?.path;
         if FolderDirectory::published_revision(path).map_err(fail)? == folder.snapshot.revision() {
@@ -229,7 +241,7 @@ impl Session {
 
     fn update_shared_preview(&mut self, tx: &mut Transaction, closing: Option<filmcraft_project::BinId>) -> Result<()> {
         let id = self.shared_ref()?.id;
-        let mut drafts = merge::preview(&self.folder()?.project, &self.project);
+        let mut drafts = if self.shared_bin_list() { BTreeMap::new() } else { merge::preview(&self.folder()?.project, &self.project) };
         // The contested name is private until resolved. Other live fields still propagate.
         for item in &self.shared_ref()?.conflicts.names {
             if let Some(preview) = drafts.get_mut(item) {
@@ -254,11 +266,13 @@ impl Session {
                 }
             }
         }
-        let base = &self.editing_folder.as_ref().ok_or_else(|| fail("missing folder"))?.project;
+        let base = self.editing_folder.as_ref().map(|f| &f.project);
         let peer = self.shared.as_mut().ok_or_else(|| fail("missing shared session"))?;
-        peer.conflicts.names.retain(|id| base.item(*id).zip(self.project.item(*id)).is_some_and(|(saved, own)| saved.name != own.name));
-        peer.conflicts.margin &= base.settings.title_safe != self.project.settings.title_safe;
-        peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id));
+        if let Some(base) = base {
+            peer.conflicts.names.retain(|id| base.item(*id).zip(self.project.item(*id)).is_some_and(|(saved, own)| saved.name != own.name));
+            peer.conflicts.margin &= base.settings.title_safe != self.project.settings.title_safe;
+            peer.reacquire.retain(|id| base.item(*id) != self.project.item(*id));
+        }
         peer.holders =
             tx.state.peers.iter().filter(|(other, _)| **other != id).flat_map(|(_, p)| p.selected.iter().map(|item| (*item, p.name.clone()))).collect();
         peer.visible = visible;
@@ -276,7 +290,9 @@ impl Session {
         let mut tx = self.shared_transaction()?;
         self.refresh_shared_head()?;
         self.publish_preview(&mut tx)?;
-        Ok(json!({"connected":true,"peers":tx.state.peers,"conflict":self.shared_ref()?.conflict}))
+        Ok(
+            json!({"connected":true,"peers":tx.state.peers,"folderRevision":self.folder_revision(),"residentSequences":self.project.sequences().map(|r| r.id).collect::<Vec<_>>(),"conflict":self.shared_ref()?.conflict}),
+        )
     }
 
     pub(crate) fn prepare_shared(&mut self, id: &str, p: &Value, journal: bool) -> Result<Option<Transaction>> {
@@ -327,11 +343,11 @@ impl Session {
                     _ => serde_json::from_value(p["items"].clone()).map_err(fail)?,
                 };
                 for item in &requested {
-                    if self.project.item(*item).is_none() {
+                    if self.project.item(*item).is_none() && self.bin_listing_name(*item).is_none() {
                         return Err(fail("select a clip or sequence in the bin"));
                     }
                     if let Some(peer) = tx.state.peers.iter().find_map(|(other, peer)| (*other != actor && peer.selected.contains(item)).then_some(peer)) {
-                        let name = &self.project.items[item].name;
+                        let name = self.project.item(*item).map(|i| i.name.as_str()).or_else(|| self.bin_listing_name(*item)).unwrap_or("");
                         return Err(fail(format!("{name} (item {}) is held by {}", item.0, peer.name)));
                     }
                 }
