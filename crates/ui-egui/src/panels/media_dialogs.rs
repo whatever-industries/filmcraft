@@ -578,21 +578,29 @@ fn project_manager(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(crate::widgets::dialog_center(ctx))
         .show(ctx, |ui| {
-            ui.label(RichText::new(tl!("Sequences")).strong());
-            for (id, name) in &seqs {
-                let mut on = d.sequences.contains(id);
-                let r = ui.checkbox(&mut on, name);
-                push(&mut elems, format!("pm.seq.{id}"), &r, name.clone());
-                if r.changed() {
-                    if on {
-                        d.sequences.push(*id);
-                    } else {
-                        d.sequences.retain(|s| s != id);
+            if d.mode != "portable" {
+                ui.label(RichText::new(tl!("Sequences")).strong());
+                for (id, name) in &seqs {
+                    let mut on = d.sequences.contains(id);
+                    let r = ui.checkbox(&mut on, name);
+                    push(&mut elems, format!("pm.seq.{id}"), &r, name.clone());
+                    if r.changed() {
+                        if on {
+                            d.sequences.push(*id);
+                        } else {
+                            d.sequences.retain(|s| s != id);
+                        }
                     }
                 }
+                ui.separator();
             }
-            ui.separator();
             ui.label(RichText::new(tl!("Resulting Project")).strong());
+            #[cfg(not(target_arch = "wasm32"))]
+            if !app.session.shared_session_active() && !app.session.shared_bin_list() {
+                let r = ui.radio(d.mode == "portable", tl!("Portable Copy for Mac and Windows"));
+                push(&mut elems, "pm.mode.portable", &r, "Portable Copy for Mac and Windows");
+                if r.clicked() { d.mode = "portable".into(); }
+            }
             for (id, label) in [("collect", tl!("Collect Files and Copy to New Location")), ("consolidate", tl!("Consolidate and Transcode"))] {
                 let r = ui.radio(d.mode == id, label);
                 push(&mut elems, format!("pm.mode.{id}"), &r, label);
@@ -612,22 +620,26 @@ fn project_manager(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 });
             }
             ui.separator();
-            ui.label(RichText::new(tl!("Options")).strong());
-            let r = ui.checkbox(&mut d.exclude_unused, tl!("Exclude Unused Clips"));
-            push(&mut elems, "pm.excludeUnused", &r, "Exclude Unused Clips");
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(d.mode == "consolidate", |ui| {
-                    ui.label(tl!("Include Handles:"));
-                    let r = ui.add(crate::widgets::number_drag(&mut d.handles).range(0..=600).suffix(tl!(" frames")));
-                    push(&mut elems, "pm.handles", &r, format!("{} frames", d.handles));
+            if d.mode == "portable" {
+                ui.label(tl!("Choose an existing folder. OK creates a new FilmCraft Copy folder with a standard project, all file clips and their proxies. Only the copy gets new filenames and relative links."));
+            } else {
+                ui.label(RichText::new(tl!("Options")).strong());
+                let r = ui.checkbox(&mut d.exclude_unused, tl!("Exclude Unused Clips"));
+                push(&mut elems, "pm.excludeUnused", &r, "Exclude Unused Clips");
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(d.mode == "consolidate", |ui| {
+                        ui.label(tl!("Include Handles:"));
+                        let r = ui.add(crate::widgets::number_drag(&mut d.handles).range(0..=600).suffix(tl!(" frames")));
+                        push(&mut elems, "pm.handles", &r, format!("{} frames", d.handles));
+                    });
                 });
-            });
-            ui.add_enabled_ui(d.mode == "collect", |ui| {
-                let r = ui.checkbox(&mut d.include_proxies, tl!("Include Proxies"));
-                push(&mut elems, "pm.includeProxies", &r, "Include Proxies");
-            });
-            let r = ui.checkbox(&mut d.include_previews, tl!("Include Preview Files"));
-            push(&mut elems, "pm.includePreviews", &r, "Include Preview Files");
+                ui.add_enabled_ui(d.mode == "collect", |ui| {
+                    let r = ui.checkbox(&mut d.include_proxies, tl!("Include Proxies"));
+                    push(&mut elems, "pm.includeProxies", &r, "Include Proxies");
+                });
+                let r = ui.checkbox(&mut d.include_previews, tl!("Include Preview Files"));
+                push(&mut elems, "pm.includePreviews", &r, "Include Preview Files");
+            }
             ui.separator();
             ui.label(RichText::new(tl!("Destination Path")).strong());
             ui.horizontal(|ui| {
@@ -656,7 +668,7 @@ fn project_manager(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 push(&mut elems, "pm.cancel", &r, "Cancel");
                 keep &= !r.clicked();
                 let r = ui.add_enabled(
-                    !d.destination.is_empty() && !d.sequences.is_empty(),
+                    !d.destination.is_empty() && (d.mode == "portable" || !d.sequences.is_empty()),
                     egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(app.tokens.accent),
                 );
                 push(&mut elems, "pm.ok", &r, "OK");

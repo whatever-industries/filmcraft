@@ -687,3 +687,51 @@ fn project_search_reports_a_peer_claim_without_opening_the_bin() {
     assert!(description(&d).is_none());
     assert!(d.app().ui.project_panel.tabs.is_empty());
 }
+
+#[test]
+fn compatibility_requires_confirmation_to_enable_sharing() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path());
+    let mut d = f.driver();
+    for cmd in ["project.checkCompatibility", "project.enableSharedEditing"] {
+        d.ok("ui.menu.invoke", json!({"id":cmd}));
+        d.frames(4);
+        assert!(!d.app().session.project_sharing_enabled());
+        d.click("compatibility.close");
+        d.frames(3);
+        assert!(!d.app().session.project_sharing_enabled());
+    }
+    d.ok("ui.menu.invoke", json!({"id":"project.enableSharedEditing"}));
+    for _ in 0..100 {
+        d.frames(2);
+        if d.harness.query_by_role_and_label(egui::accesskit::Role::Button, "Enable Shared Editing").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    d.click("compatibility.enable");
+    d.frames(3);
+    assert!(d.app().session.project_sharing_enabled());
+    assert!(open(&f.path).project_sharing_enabled());
+}
+
+#[test]
+fn portable_copy_needs_a_destination_and_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path());
+    let mut d = f.driver();
+    d.ok("ui.menu.invoke", json!({"id":"file.projectManager"}));
+    d.frames(3);
+    d.click("pm.mode.portable");
+    d.frames(3);
+    let draft = d.app().ui.project_manager.as_mut().unwrap();
+    assert_eq!(draft.mode, "portable");
+    draft.destination = dir.path().to_string_lossy().into_owned();
+    d.click("pm.calculate");
+    d.frames(3);
+    assert!(d.app().ui.project_manager.as_ref().unwrap().estimate.is_some());
+    d.click("pm.cancel");
+    d.frames(3);
+    assert!(d.app().ui.project_manager.is_none());
+    assert!(!dir.path().join("FilmCraft Copy").exists());
+}

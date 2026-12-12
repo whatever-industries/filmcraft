@@ -246,6 +246,10 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(id, "project.checkCompatibility" | "project.enableSharedEditing") && app.session.is_enabled(id) {
+        return app.start_compatibility(ctx, (id == "project.enableSharedEditing").then_some(params));
+    }
     app.ui.script.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);

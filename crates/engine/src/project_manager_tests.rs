@@ -143,3 +143,42 @@ fn nested_subclip_keeps_its_whole_parent_chain_used() {
     assert!(used.contains(&outer) && used.contains(&inner) && used.contains(&items[0]), "{used:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn portable_copy_reopens_without_originals_and_never_replaces_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut s, ids, source) = project(root);
+    let before = std::fs::read(&source).unwrap();
+    let original = root.join("Media/a.mov");
+    s.edit("Test proxy", |project, _| {
+        let item = project.item_mut(ids[0]).unwrap();
+        item.name = "CON: Cut? ".into();
+        item.as_media_mut().unwrap().proxy = Some(MediaRef::File { path: original.to_string_lossy().into_owned() });
+        Ok(())
+    })
+    .unwrap();
+    let mut args = json!({"mode":"portable","destination":root,"wait":true,"dryRun":true,"projectName":"../CON"});
+    let plan = s.execute("file.projectManager", args.clone()).unwrap();
+    assert_eq!(plan["files"].as_array().unwrap().len(), 3);
+    let copy = root.join("FilmCraft Copy");
+    assert!(!copy.exists());
+    args["dryRun"] = json!(false);
+    s.execute("file.projectManager", args.clone()).unwrap();
+    assert!(s.execute("file.projectManager", args).is_err());
+    assert_eq!(before, std::fs::read(source).unwrap());
+    assert!(original.is_file());
+    drop(s);
+    let moved = root.join("Moved");
+    std::fs::rename(copy, &moved).unwrap();
+    std::fs::rename(root.join("Media"), root.join("Detached")).unwrap();
+    let reopened = opened(moved.join("Project.fcproj").to_str().unwrap());
+    let item = reopened.project.item(ids[0]).unwrap();
+    assert_eq!(item.name, "CON: Cut? ");
+    let media = item.as_media().unwrap();
+    for reference in [&media.media, media.proxy.as_ref().unwrap()] {
+        let MediaRef::File { path } = reference else { panic!() };
+        assert_eq!(std::path::Path::new(path).components().count(), 1);
+        assert!(moved.join(path).is_file());
+    }
+}
