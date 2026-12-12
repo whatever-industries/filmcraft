@@ -424,9 +424,12 @@ impl Session {
 
     fn install_warm_records(&mut self, added: impl IntoIterator<Item = (ItemId, ProjectItem)>) -> Result<()> {
         let mut project = (*self.project).clone();
-        project.items.extend(added);
+        let mut new_ids = Vec::new();
+        project.items.extend(added.into_iter().inspect(|(id, _)| new_ids.push(*id)));
         let loaded = Loaded { project, schema_version: self.loaded_schema, generator: None, view: None };
         self.project = Arc::new(filmcraft_format::validate_loaded(loaded).map_err(error)?.project);
+        // The initial listing has no media. Register the verified records before preview can open them.
+        self.media.add_stored_items(new_ids.into_iter().filter_map(|id| self.project.item(id)), self.path.as_deref());
         Ok(())
     }
 

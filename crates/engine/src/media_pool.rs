@@ -187,7 +187,11 @@ impl MediaPool {
     /// without a file), as stored paths: they are opened only as [`crate::doc_path::resolve`]
     /// allows. A path already recorded keeps the document it came from first.
     pub fn add_stored(&self, p: &Project, document: Option<&str>) {
-        let paths = p.items.values().filter_map(|i| i.as_media()).flat_map(|m| [Some(&m.media), m.proxy.as_ref()]).filter_map(|r| match r {
+        self.add_stored_items(p.items.values(), document);
+    }
+
+    pub(crate) fn add_stored_items<'a>(&self, items: impl Iterator<Item = &'a filmcraft_project::ProjectItem>, document: Option<&str>) {
+        let paths = items.filter_map(|i| i.as_media()).flat_map(|m| [Some(&m.media), m.proxy.as_ref()]).filter_map(|r| match r {
             Some(MediaRef::File { path }) => Some(path.clone()),
             _ => None,
         });

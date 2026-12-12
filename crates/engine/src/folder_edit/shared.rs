@@ -284,6 +284,7 @@ impl Session {
             let previous = self.project.clone();
             if w.refresh_bin_list(&mut self.project, &mut self.history, discard)? {
                 if !Arc::ptr_eq(&previous, &self.project) {
+                    self.media.add_stored_items(self.project.items.values().filter(|item| !previous.items.contains_key(&item.id)), self.path.as_deref());
                     self.fix_state();
                     self.previews.live.publish_project(self.project.clone());
                 }
