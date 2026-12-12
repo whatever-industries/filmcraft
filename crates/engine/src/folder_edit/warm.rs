@@ -230,6 +230,9 @@ impl Session {
     }
 
     pub(crate) fn prepare_warm_command(&mut self, id: &str, p: &Value) -> Result<()> {
+        if id == "project.checkCompatibility" {
+            return Ok(());
+        }
         let Some(w) = &self.warm_folder else { return Ok(()) };
         if w.bin_list {
             match id {

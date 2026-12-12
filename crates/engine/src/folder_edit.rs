@@ -134,6 +134,7 @@ impl Session {
     }
 }
 
+mod compatibility;
 mod media_check;
 mod recovery;
 mod scope;

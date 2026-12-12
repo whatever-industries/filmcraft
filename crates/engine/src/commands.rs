@@ -4443,6 +4443,7 @@ fn build() -> Vec<CommandSpec> {
             crate::folder_edit::shared::joined,
             Session::set_bin_access
         ),
+        cmd!("project.checkCompatibility", "Check Project Compatibility…", ["File"], None, "{}", crate::folder_edit::available, Session::check_compatibility),
         cmd!(
             "project.enableSharedEditing",
             "Enable Shared Editing",
