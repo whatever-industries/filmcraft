@@ -538,6 +538,7 @@ impl Exporter {
         }
         let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
+        opts.creation_time = self.settings.mp4_creation_time;
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());

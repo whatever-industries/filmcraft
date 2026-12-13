@@ -65,6 +65,34 @@ fn export_without_wait_says_where_to_poll() {
     assert!(r.get("poll").is_none() && r["result"].is_object(), "{r}");
 }
 
+#[test]
+fn mp4_exports_stamp_the_movie_and_tracks_with_the_job_time() {
+    let mut s = demo();
+    let dir = Scratch::new("mp4-job-time");
+    let now = || web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() + filmcraft_isobmff::SECONDS_FROM_1904_TO_1970;
+    for title in ["", "Test Title"] {
+        let path = dir.path(if title.is_empty() { "plain.mp4" } else { "titled.mp4" });
+        let started = now();
+        s.execute(
+            "file.exportMedia",
+            json!({
+                "format": "h264", "path": path, "startFrame": 0, "endFrame": 2, "wait": true,
+                "settings": {"metadata": {"title": title}}
+            }),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let created = movie.creation_time.expect("movie creation time");
+        assert!((started..=now()).contains(&created));
+        assert_eq!(movie.tracks.len(), 2);
+        assert!(movie.tracks.iter().all(|t| t.creation_time == Some(created)));
+        if !title.is_empty() {
+            assert_eq!(movie.metadata.title(), Some(title));
+        }
+    }
+}
+
 /// An export reads its own copy of each file, not the source the monitors read: the two would
 /// otherwise take turns on one decoder, seeking it between the export's frame and the playhead's
 /// (93 % of a 4K60 playback's frames dropped while an export of the same file ran).

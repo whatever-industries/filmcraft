@@ -301,7 +301,7 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `filmcraft_export::register_encoder` (`register()` does this once), in front of the software H.264
   encoder. It takes an export only when Export ▸ Hardware encoding (`ExportSettings.hardwareEncoding`,
   `HardwareEncoding::Auto`) is Auto, which is off by default: hardware streams differ from ours, and
-  exports are otherwise byte-identical from run to run. NVENC (`platform::nvenc`, the driver's
+  software encoding is reproducible for the same inputs. NVENC (`platform::nvenc`, the driver's
   `nvEncodeAPI64.dll` / `libnvidia-encode.so.1` loaded at run time) then takes RGBA frames, converted to 4:2:0 by the software
   encoder's own conversion, and produces the H.264 samples and `avcC` of an MP4 / MOV. It declines
   (the software encoder runs, counted in `export.hardware.declined`, and the export's `Report` names
@@ -763,11 +763,12 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
 | `tga`, `dpx`, `exr` | built in (`raster.rs`: uncompressed Targa 24/32-bit; DPX 10-bit RGB, SMPTE ST 268; OpenEXR half-float linear RGB(A), uncompressed scan lines) | numbered stills, as above |
 | `gif`, `wav`, `aiff` | built in / `image` | GIF / RIFF WAVE (`WAVE_FORMAT_EXTENSIBLE` for 5.1; `WAVE_FORMAT_IEEE_FLOAT` + `fact` for float) / AIFF (16-, 24- or 32-bit PCM; 32-bit float as AIFF-C `fl32`) |
 
-- **Reproducible.** The same project and settings give the same file on every machine. Frames render
+- **Reproducible.** With fixed inputs and timestamps, software rendering is reproducible. Frames render
   in batches of one per core, but the muxer gets them in fixed groups of 16 output frames
   (`INTERLEAVE` in `crates/export/src/job.rs`), each followed by its audio, and H.264 uses one slice
-  per four macroblock rows instead of one per core. MXF files are the exception: their UMIDs and
-  modification date come from the clock, as SMPTE ST 330 / ST 377 expect.
+  per four macroblock rows instead of one per core. The engine stamps MP4 movies and their tracks
+  with the export job time, which is never saved in presets. MXF UMIDs and modification dates
+  come from the clock, as SMPTE ST 330 / ST 377 expect.
 - **Settings.** `ExportSettings` (serde, camelCase, every field optional) holds Video (frame size or
   Match Source, frame rate, Scale to Fit / Fill / Stretch, pixel aspect, field order — progressive
   only, profile / level, bitrate encoding, target / maximum / adaptive bitrate, keyframe distance,

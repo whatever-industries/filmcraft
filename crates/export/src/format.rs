@@ -377,6 +377,9 @@ pub struct ExportSettings {
     pub caption_sidecar: Option<String>,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
+    /// Export job time in seconds since 1904 UTC. Omit for reproducible output.
+    #[serde(skip)]
+    pub mp4_creation_time: Option<u64>,
     /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
     /// Start Time, as MXF files always do. Off unless asked for.
     #[serde(default)]
@@ -497,6 +500,7 @@ impl Default for ExportSettings {
             caption_sidecar: None,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
+            mp4_creation_time: None,
             timecode_track: false,
             reel_name: String::new(),
             h264_pass: H264Pass::Single,

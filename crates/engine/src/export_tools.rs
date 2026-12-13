@@ -555,6 +555,13 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
+    if format.is_mp4_with(settings.effective_multiplexer()) {
+        // Capture once per export, including queued jobs, rather than when the preset was saved.
+        settings.mp4_creation_time = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .ok()
+            .and_then(|elapsed| elapsed.as_secs().checked_add(filmcraft_isobmff::SECONDS_FROM_1904_TO_1970));
+    }
     if s.services.export_in_memory() {
         let services = s.services.clone();
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
