@@ -1,10 +1,10 @@
 //! The control channel's timeline queries (`ui.timeline.hit`, `ui.timeline.locate`) over the last
 //! shown pass's rows, axis and edge zones, and the runtime's answer to what a press would grab.
 
-use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START};
+use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START, transition_cut_trim};
 use craft::timeline::ui::edge_trim;
 use craft::timeline::ui::ruler::{SCRUB, WORK_BAR, WORK_END, WORK_START};
-use craft::timeline::ui::transition::{TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT};
+use craft::timeline::ui::transition::{TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT, TRANSITION_TRIM_IN, TRANSITION_TRIM_OUT};
 use craft::timeline::ui::{LineOwner, line_part_owner};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::runtime::pointer::{press_winner_at, shapes_at};
@@ -36,7 +36,7 @@ fn edge_name(edge: ClipEdge) -> &'static str {
 /// What the Timeline shows at `pos` for `ui.timeline.hit`: the part the runtime says a press
 /// there would win, named in the protocol's kinds, with `kind` the trim a press of the current
 /// tool with `mods` starts at a clip's edge (null when it would not trim), or `volume` on a clip's
-/// volume line. A transition's span and its cut answer `transition`, with the edge its end zones resize.
+/// volume line. A transition's cut controls report the underlying clip. Its span and ends report `transition`.
 /// Before the first shown pass, and off the shown parts and rows, it answers `none`.
 pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> Value {
     let none = json!({"hit": "none"});
@@ -73,8 +73,28 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
     // the part of a row inside its pane: one scrolled up under the ruler is not over the point there
     let row = app.tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left);
     let time = row.map(|r| axis.tick_at(pos.x, r.lane_left));
+    let tool = super::timeline_tool(app.ui.tool);
+    let no_modifier = app.session.prefs.trim.selection_tool_roll_ripple;
     if let (Some(part), Some(row)) = (winner, row)
-        && [TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT].contains(&part.key)
+        && [TRANSITION_CUT, TRANSITION_TRIM_IN, TRANSITION_TRIM_OUT].contains(&part.key)
+        && let Some(id) = part.index
+        && let Some(track) = seq.track(filmcraft_project::TrackId(row.track.0))
+        && let Some(transition) = track.transitions.iter().find(|t| t.id.0 == id)
+        && let (Some(left), Some(right)) = (transition.from, transition.to)
+        && let Some(outgoing) = track.item(left)
+        && let Some((edge, kind)) = transition_cut_trim(
+            tool,
+            part.key,
+            pos.x >= axis.x_of(outgoing.end(), row.lane_left),
+            craft::keymap::Mods { cmd: mods.command, ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift },
+            no_modifier,
+        )
+    {
+        let clip = if edge == ClipEdge::Out { left } else { right };
+        return json!({"hit":"clip","track":row.track.0,"clip":clip.0,"edge":edge_name(edge),"kind":kind_name(kind),"time":time.map(|t|t.0)});
+    }
+    if let (Some(part), Some(row)) = (winner, row)
+        && [TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT, TRANSITION_TRIM_IN, TRANSITION_TRIM_OUT].contains(&part.key)
         && let Some(id) = part.index
     {
         let edge = if part.key == TRANSITION_IN {
@@ -119,8 +139,7 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
         };
         let left = row.map_or(0.0, |r| r.lane_left);
         let distance = (pos.x - axis.x_of(at, left)).abs();
-        let tool = super::timeline_tool(app.ui.tool);
-        let no_modifier = app.session.prefs.trim.selection_tool_roll_ripple;
+        let no_modifier = no_modifier || (!mods.alt && has_partner && distance <= zones.roll);
         edge_trim(tool, mods.command, mods.shift, no_modifier, distance, has_partner, zones)
     });
     json!({

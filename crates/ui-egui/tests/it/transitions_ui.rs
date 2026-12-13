@@ -154,9 +154,14 @@ fn the_timeline_probe_names_a_transition_and_its_ends() {
         let (x, y, w, h, _) = d.find(id).unwrap_or_else(|| panic!("no element {id}"));
         d.ok("ui.timeline.hit", json!({"x": x + w / 2.0, "y": y + h / 2.0}))
     };
-    let middle = hit_at(&mut d, &format!("timeline.transition.{}", c.id));
-    assert_eq!((middle["hit"].as_str(), middle["transition"].as_u64()), (Some("transition"), Some(c.id)), "{middle}");
-    assert!(middle["edge"].is_null(), "the middle slides: {middle}");
+    let tr = d.transition(c.id).unwrap();
+    for (part, edge, clip, kind) in [("cut", "Out", &tr["from"], "roll"), ("trimOut", "Out", &tr["from"], "trim"), ("trimIn", "In", &tr["to"], "trim")] {
+        let hit = hit_at(&mut d, &format!("timeline.transition.{}.{part}", c.id));
+        assert_eq!(hit["hit"], "clip", "{hit}");
+        assert_eq!(&hit["clip"], clip, "{hit}");
+        assert_eq!(hit["edge"], edge, "{hit}");
+        assert_eq!(hit["kind"], kind, "{hit}");
+    }
     let end = hit_at(&mut d, &format!("timeline.transition.{}.out", c.id));
     assert_eq!((end["hit"].as_str(), end["edge"].as_str()), (Some("transition"), Some("Out")), "{end}");
     let start = hit_at(&mut d, &format!("timeline.transition.{}.in", c.id));

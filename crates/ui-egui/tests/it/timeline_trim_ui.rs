@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 const CITY: &str = "City_Night_Drive.mp4";
 const DUNES: &str = "Desert_Dunes.mp4";
 
+// Stay inside the trim zone but beyond the central roll zone.
+const BESIDE: f32 = 5.0;
+
 driver!(Driver);
 
 impl Driver {
@@ -101,13 +104,28 @@ fn dragging_an_out_edge_inward_trims_the_clip() {
     let (s0, e0) = d.span(city);
     let (tpp, frame, undo0) = (d.ticks_per_px(city), d.frame(), d.undo_steps());
     let by = ((x1 - x0) / 4.0).round();
-    d.drag(pos2(x1 - 3.0, y), pos2(x1 - 3.0 - by, y), by as usize);
+    d.drag(pos2(x1 - BESIDE, y), pos2(x1 - BESIDE - by, y), by as usize);
     let (s1, e1) = d.span(city);
     assert_eq!(s1, s0, "the In edge stayed: trimmed, not moved");
     assert!(e1 < e0, "the Out edge moved in: {e0} → {e1}");
     let want = f64::from(by) * tpp;
     assert!(((e0 - e1) as f64 - want).abs() <= frame as f64, "the edge moved {} ticks for {by} px ({want} ticks) ± a frame ({frame})", e0 - e1);
     assert_eq!(d.undo_steps(), undo0 + 1, "one undo step");
+}
+
+#[test]
+fn selection_rolls_a_shared_cut_without_modifiers() {
+    let mut d = Driver::demo_snap_off();
+    let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
+    let (cut, _, y) = d.edges(dunes);
+    let (left, right) = (d.span(city), d.span(dunes));
+    let undo = d.undo_steps();
+    d.drag(pos2(cut + 1.0, y), pos2(cut + 31.0, y), 30);
+    let (a, b) = (d.span(city), d.span(dunes));
+    assert_eq!((a.0, b.1), (left.0, right.1));
+    assert_eq!(a.1, b.0);
+    assert!(a.1 > left.1);
+    assert_eq!(d.undo_steps(), undo + 1);
 }
 
 /// Just right of a cut the clip on the right is grabbed: its In edge trims, and the clip on the
@@ -119,7 +137,7 @@ fn right_of_a_cut_trims_the_right_clip() {
     assert_eq!(d.span(city).1, d.span(dunes).0, "the demo's City_Night_Drive and Desert_Dunes share a cut");
     let (cut, _, y) = d.edges(dunes);
     let (city0, (s0, e0)) = (d.span(city), d.span(dunes));
-    d.drag(pos2(cut + 3.0, y), pos2(cut + 43.0, y), 40);
+    d.drag(pos2(cut + BESIDE, y), pos2(cut + BESIDE + 40.0, y), 40);
     let (s1, e1) = d.span(dunes);
     assert!(s1 > s0, "Desert_Dunes' In edge moved right: {s0} → {s1}");
     assert_eq!(e1, e0, "Desert_Dunes' Out edge stayed: trimmed, not moved");
@@ -215,9 +233,15 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
     let (x0, _, _) = d.edges(city);
     let (cut, _, y) = d.edges(dunes);
     let hit = |d: &mut Driver, x: f32, mods: Value| d.ok("ui.timeline.hit", json!({"x": x, "y": y, "modifiers": mods}));
-    for (x, clip, edge) in [(cut - 3.0, city, "Out"), (cut + 3.0, dunes, "In")] {
+    for x in [cut - 1.0, cut + 1.0] {
         d.hover(pos2(x, y));
-        assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "edge cursor at x {x}");
+        assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal);
+        assert_eq!(hit(&mut d, x, json!({}))["kind"], "roll");
+        assert_eq!(hit(&mut d, x, json!({"alt":true}))["kind"], "trim");
+    }
+    for (x, clip, edge, cursor) in [(cut - BESIDE, city, "Out", CursorIcon::ResizeWest), (cut + BESIDE, dunes, "In", CursorIcon::ResizeEast)] {
+        d.hover(pos2(x, y));
+        assert_eq!(d.cursor(), cursor, "edge cursor at x {x}");
         let h = hit(&mut d, x, json!({}));
         assert_eq!((h["clip"].as_u64(), h["edge"].as_str(), h["kind"].as_str()), (Some(clip), Some(edge), Some("trim")), "at x {x}: {h}");
         let round_trip = d.ok("ui.timeline.locate", json!({"clip": h["clip"], "edge": h["edge"]}));
@@ -233,7 +257,7 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
     assert_eq!((h["clip"].as_u64(), h["kind"].clone()), (Some(city), Value::Null), "mid-clip: {h}");
 
     // the press grabs what the probe named: a fresh timeline per edge, since a trim moves the cut
-    for (side, inward) in [(-3.0_f32, -30.0_f32), (3.0, 30.0)] {
+    for (side, inward) in [(-BESIDE, -30.0_f32), (BESIDE, 30.0)] {
         let mut d = Driver::demo_snap_off();
         let (city, dunes) = (d.v1_clip(CITY), d.v1_clip(DUNES));
         let (cut, _, y) = d.edges(dunes);
@@ -661,7 +685,7 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
             .expect("a linked clip on V1");
         let (v0, a0) = (d.span(video), d.span(sound));
         let (_, x1, y) = d.edges(video);
-        d.ok("ui.drag", json!({"from": {"x": x1 - 3.0, "y": y}, "to": {"x": x1 - 63.0, "y": y}, "steps": 20, "modifiers": {"alt": alt}}));
+        d.ok("ui.drag", json!({"from": {"x": x1 - BESIDE, "y": y}, "to": {"x": x1 - BESIDE - 60.0, "y": y}, "steps": 20, "modifiers": {"alt": alt}}));
         d.frames(2);
         let v1 = d.span(video);
         assert_eq!(v1.0, v0.0, "alt={alt}: the In point stays");
