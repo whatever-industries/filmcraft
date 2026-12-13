@@ -58,6 +58,7 @@ image = { version = "0.25", default-features = false, features = ["png", "gif"] 
 dirs = "7"
 
 [dev-dependencies]
+craft-video = { workspace = true }
 filmcraft-testkit = { workspace = true }
 tempfile = "3"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }

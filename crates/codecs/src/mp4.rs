@@ -263,7 +263,13 @@ impl Mp4Source {
     /// Open from a random-access reader: only the index is read now, samples on demand.
     pub fn open_reader(name: &str, reader: filmcraft_media::SharedReader) -> crate::Result<Self> {
         let bytes = crate::Src(reader);
-        let mut file = filmcraft_isobmff::open(&bytes).map_err(|e| CodecError::Container(e.to_string()))?;
+        let file = filmcraft_isobmff::open(&bytes).map_err(|e| CodecError::Container(e.to_string()))?;
+        Self::from_index(name, bytes, file)
+    }
+
+    /// The lens reader separates the video tracks of one parsed file. Each
+    /// then gets the normal sample validation, timeline and independent GOP cache.
+    pub(crate) fn from_index(name: &str, bytes: crate::Src, mut file: Mp4File) -> crate::Result<Self> {
         // per track: the samples the file holds (all of them unless it was cut short)
         let held: Vec<usize> = file.tracks.iter().map(|t| samples_held(t, bytes.0.len())).collect();
         for (t, &n) in file.tracks.iter().zip(&held).filter(|(t, n)| **n < t.samples.len()) {

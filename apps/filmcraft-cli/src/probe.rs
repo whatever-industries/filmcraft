@@ -153,6 +153,12 @@ pub fn probe(path: &str, image_sequence: bool) -> Result<Value, String> {
         });
         return Ok(v);
     }
+    // Use the host-backed reader for camera originals. A memory-only opener
+    // could neither resolve a second lens nor avoid loading the entire file.
+    if filmcraft_codecs::insv::matches(path) {
+        let src = filmcraft_engine::MediaPool::default().probe_file(path, &filmcraft_engine::FsServices).map_err(|e| format!("{path}: {e}"))?;
+        return serde_json::to_value(src.info()).map_err(|e| e.to_string());
+    }
     let bytes: Arc<[u8]> = filmcraft_media::reader::read_regular_file(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?.into();
     let name = std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let head = &bytes[..bytes.len().min(70_000)];

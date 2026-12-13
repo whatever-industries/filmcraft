@@ -94,6 +94,15 @@ enum Bytes {
     Whole(Arc<[u8]>),
 }
 
+impl Bytes {
+    fn into_reader(self) -> SharedReader {
+        match self {
+            Self::Reader(r) => r,
+            Self::Whole(b) => Arc::new(filmcraft_media::reader::MemReader(b)),
+        }
+    }
+}
+
 /// Whether a read must take the file's identity ([`Input::record`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Identify {
@@ -734,7 +743,7 @@ impl MediaPool {
     /// Read and open a file through `services` (through its random-access reader when the host
     /// has one: containers then read only their index now and samples on demand).
     pub fn open_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        self.open_input(path, Input::open(path, services)?)
+        self.open_input(path, Input::open(path, services)?, services)
     }
 
     /// [`Self::open_file`], and what the source reads ([`Input::record`]): the record of a file the
@@ -743,12 +752,15 @@ impl MediaPool {
     /// that opens is never refused for its identity alone where `identify` lets it be unknown.
     pub(crate) fn open_file_recorded(&self, path: &str, services: &dyn Services, identify: Identify) -> Result<(SharedSource, FileRecord), MediaError> {
         let input = Input::open(path, services)?;
-        let src = self.open_input(path, input.clone())?;
+        let src = self.open_input(path, input.clone(), services)?;
         Ok((src, input.record(identify)?))
     }
 
     /// Open `input`, the file `path` as the host gives it.
-    pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+    pub(crate) fn open_input(&self, path: &str, input: Input, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        if filmcraft_codecs::insv::matches(path) {
+            return self.open_panorama(path, input.bytes.into_reader(), services);
+        }
         match input.bytes {
             Bytes::Reader(r) => {
                 let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
@@ -758,12 +770,25 @@ impl MediaPool {
         }
     }
 
+    fn open_panorama(&self, path: &str, reader: SharedReader, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        let name = file_name(path);
+        filmcraft_codecs::insv::open(&name, reader, |peer| {
+            // Substitute just the basename. The same host checks both files.
+            let dir = path.strip_suffix(&name).ok_or_else(|| MediaError::Io("Invalid lens path".into()))?;
+            let companion = format!("{dir}{peer}");
+            Ok(Input::open(&companion, services).map_err(|e| MediaError::Io(format!("Required lens {peer}: {e}")))?.bytes.into_reader())
+        })
+    }
+
     /// Open a file to look at it (Media Browser properties and thumbnails), not to import it: a
     /// format without a streaming reader is read whole only up to [`PROBE_WHOLE_FILE_MAX`] bytes
     /// (#157). Hosts without random-access readers open the file as [`Self::open_file`] does.
     pub fn probe_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         let Some(r) = services.reader(path) else { return self.open_file(path, services) };
         let r = r.map_err(io_error)?;
+        if filmcraft_codecs::insv::matches(path) {
+            return self.open_panorama(path, r, services);
+        }
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         filmcraft_media::reader::open_reader_within(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
     }

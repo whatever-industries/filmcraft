@@ -2061,6 +2061,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "craft-jpeg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=96d844229469f2d40ee567162f3179991e3bcd5c#96d844229469f2d40ee567162f3179991e3bcd5c"
@@ -4071,6 +4078,7 @@ name = "filmcraft-codecs"
 version = "0.21.1"
 dependencies = [
  "craft-audio",
+ "craft-insv",
  "craft-jpeg",
  "craft-media",
  "craft-video",
@@ -4141,6 +4149,7 @@ dependencies = [
  "craft-docpath",
  "craft-docx",
  "craft-media",
+ "craft-video",
  "craft-wordmodel",
  "craft-xml",
  "craft-zip",

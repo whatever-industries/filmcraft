@@ -35,6 +35,7 @@ only). "Tested" names the evidence.
 
 | Container | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
+| Camera panoramas `.insv` | — | Calibrated 4:2:0 dual fisheye. For a two-file recording, import `VID_…_00_….insv` and keep `_10_` beside it. | no | Generated two-track and paired-file import tests. See [limitations](#camera-panoramas). | — |
 | MP4 / M4V / 3GP | read + write | yes | yes (H.264, HEVC + AAC) | ffprobe, round trips | 90% |
 | QuickTime MOV | read + write | yes | yes (H.264, HEVC, ProRes, DNxHR, APV, MJPEG, PCM) | ffprobe | 90% |
 | MXF OP1a / OP-Atom | read + write (XDCAM, AVC-Intra, P2, AS-10 / AS-11, JPEG 2000, DNx) | yes (AVC, DNx, ProRes, MPEG-2, PCM / AES3, timecode) | OP1a (DNxHR, ProRes, H.264), OP-Atom | index-table seeking tests | 70% |
@@ -118,3 +119,9 @@ validation in Avid and Pro Tools, DVD / Blu-ray / DCP / broadcast MXF delivery.
 | 2026-10-21 | minor | PSD stills: 8/16-bit grayscale and RGB import of the flattened composite, merged transparency unblended from white (#2116) |
 | 2026-10-26 | minor | GIF exports preserve binary transparency when requested; synthetic decode tests cover alpha threshold and animation disposal (#3396); estimates unchanged |
 | 2026-11-09 | minor | Stills: uncompressed and PackBits YCbCr TIFF apply their Orientation tag; DNG not yet |
+
+## Camera panoramas
+
+Import the camera original through **File → Import**. The source presents a flat 2:1 equirectangular panorama with audio from the primary file. The stitch uses the embedded lens calibration and a fixed blend. It does not stabilize the horizon, compensate for parallax, or provide a reframing effect.
+
+Keep both files of a paired recording together with their original names. Only the primary file is stored in the project and watched for changes. Copy the companion manually when moving or collecting media and reopen after changing it. A standalone ONE RS `LRV_…_11_….insv` can be opened at its own resolution. Automatic proxy attachment, separate `.lrv` files and joining numbered recording segments are outside this implementation.
