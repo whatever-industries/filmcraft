@@ -1336,3 +1336,44 @@ fn an_older_live_registry_must_drain_before_exclusive_access_is_possible() {
     assert_eq!(migrated["binAccessV1"]["lineage"], legacy["lineage"]);
     assert!(migrated.get("peers").is_none());
 }
+
+#[test]
+fn shared_listing_resolves_lazy_original_and_proxy_beside_the_document() {
+    use filmcraft_project::MediaRef;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path());
+    let mut setup = f.open();
+    setup.execute("sequence.open", json!({"item":f.select})).unwrap();
+    let id = ItemId(setup.execute("file.newColorMatte", json!({"seconds":5})).unwrap()["item"].as_u64().unwrap());
+    let clip = setup.execute("timeline.place", json!({"item":id,"track":"V1","seconds":0})).unwrap()["clips"][0].clone();
+    setup
+        .edit("Attach media", |p, _| {
+            let m = p.item_mut(id).unwrap().as_media_mut().unwrap();
+            m.media = MediaRef::File { path: "scene.mov".into() };
+            m.proxy = Some(MediaRef::File { path: "proxy.mov".into() });
+            Ok(())
+        })
+        .unwrap();
+    let standard = tmp.path().join("source.fcproj");
+    fs::write(&standard, filmcraft_format::encode_with_view(&setup.project, Some(&setup.project_view()), false)).unwrap();
+    let folder = tmp.path().join("Shared");
+    filmcraft_format::project_folder::pack(&standard, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let manifest = folder.join("project.fcmod");
+    for pass in 0..2 {
+        let mut session = Session::local_folder_editor();
+        session.execute("file.openSharedBinList", json!({"path":manifest})).unwrap();
+        session.execute("project.joinShared", json!({"name":"Reader"})).unwrap();
+        session.execute("sequence.open", json!({"item":f.select})).unwrap();
+        let m = session.project.item(id).unwrap().as_media().unwrap();
+        for (source, name) in [(&m.media, "scene.mov"), (m.proxy.as_ref().unwrap(), "proxy.mov")] {
+            let MediaRef::File { path } = source else { panic!("expected file") };
+            assert_eq!(session.media.follow(path).unwrap(), crate::doc_path::resolve(name, Some(&standard)).unwrap());
+        }
+        if pass == 0 {
+            session.execute("project.select", json!({"items":[f.select]})).unwrap();
+            session.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1,"linked":false})).unwrap();
+            session.execute("file.save", json!({})).unwrap();
+        }
+        session.execute("project.disconnectShared", json!({})).unwrap();
+    }
+}
