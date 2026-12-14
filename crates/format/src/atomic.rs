@@ -5,6 +5,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// On macOS SMB the server can support fsync but not F_FULLFSYNC.
+fn sync_trial_file(file: &File) -> io::Result<()> {
+    let result = file.sync_all();
+    #[cfg(target_os = "macos")]
+    if matches!(&result, Err(e) if operation_unsupported(e)) {
+        return rustix::fs::fsync(file).map_err(Into::into);
+    }
+    result
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Most bytes of the target's file name kept in a temp name; the rest of the 255-byte limit is
@@ -67,7 +77,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
                 f.set_permissions(permissions.clone())?;
             }
             f.write_all(data)?;
-            f.sync_all()?;
+            sync_trial_file(&f)?;
         }
         replace_staged(&tmp, path)
     })();
@@ -104,7 +114,7 @@ pub fn atomic_write_no_follow(path: &Path, data: &[u8]) -> io::Result<()> {
         {
             let mut f = options.open(&tmp)?;
             f.write_all(data)?;
-            f.sync_all()?;
+            sync_trial_file(&f)?;
         }
         // `rename` replaces whatever entry holds the name (a link itself, never its target).
         fs::rename(&tmp, path)
@@ -142,7 +152,7 @@ pub(crate) fn stage_new_file(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn staged_contents(path: &Path, data: &[u8]) -> io::Result<tempfile::NamedTempFile> {
-    stage_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
+    stage_with(path, |file| file.write_all(data).and_then(|_| sync_trial_file(file)))
 }
 
 #[cfg(target_arch = "wasm32")]

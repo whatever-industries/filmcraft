@@ -42,10 +42,12 @@ fn regular(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).create(create).truncate(false).open(path)
 }
 
-// The macOS SMB client can return EIO and Linux CIFS can return EACCES
-// for a conflicting byte-range lock, even for a blocking acquisition.
+// Only after a successful open. The macOS SMB client can report EACCES
+// for a Windows byte-range lock, or EIO for other SMB servers. Neither
+// proves the holder left. Keep the peer or retry the guard until timeout.
 fn possible_smb_contention(error: &io::Error) -> bool {
-    (cfg!(target_os = "linux") && error.kind() == io::ErrorKind::PermissionDenied) || (cfg!(target_os = "macos") && error.raw_os_error() == Some(5))
+    (cfg!(any(target_os = "linux", target_os = "macos")) && error.kind() == io::ErrorKind::PermissionDenied)
+        || (cfg!(target_os = "macos") && error.raw_os_error() == Some(5))
 }
 
 pub(crate) struct Transaction {
@@ -154,5 +156,15 @@ impl Transaction {
             return Err(fail("shared drafts exceed the trial size limit"));
         }
         filmcraft_format::atomic_write(&self.dir.join(".shared-editors.json"), &bytes).map_err(fail)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_smb_lock_probe_keeps_windows_owner_on_eacces() {
+    assert!(possible_smb_contention(&io::Error::from_raw_os_error(13)));
+    assert!(possible_smb_contention(&io::Error::from_raw_os_error(5)));
+    for kind in [io::ErrorKind::NotFound, io::ErrorKind::InvalidInput, io::ErrorKind::Unsupported] {
+        assert!(!possible_smb_contention(&io::Error::from(kind)));
     }
 }

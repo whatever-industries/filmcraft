@@ -43,6 +43,21 @@ impl FileStamp {
         Self::from_metadata(&metadata)
     }
 
+    // SMB can deliver the final write timestamps just after a file is copied.
+    // Accept a new stamp only after checking the content again under a stable stamp.
+    fn confirm_open(&mut self, folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<()> {
+        let path = folder.join(hash);
+        let current = Self::read(&path)?;
+        if *self != current {
+            super::verified_bytes(folder, hash, remaining)?;
+            if Self::read(&path)? != current {
+                return Err(invalid("project records changed during open"));
+            }
+            *self = current;
+        }
+        Ok(())
+    }
+
     fn from_metadata(metadata: &fs::Metadata) -> io::Result<Self> {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
@@ -115,8 +130,12 @@ impl FolderSnapshot {
             files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
         }
         let loaded = compatible_document(join(read_records(folder, &manifest)?)?)?;
-        if hashes(&manifest).any(|hash| FileStamp::read(&folder.join(hash)).ok() != files.get(hash).copied()) {
-            return Err(invalid("project records changed during open"));
+        let mut remaining = MAX_PROJECT_BYTES;
+        for (hash, stamp) in &mut files {
+            stamp.confirm_open(folder, hash, &mut remaining)?;
+        }
+        if remaining != MAX_PROJECT_BYTES && read_member(&absolute, MANIFEST_LIMIT)? != bytes {
+            return Err(invalid("project revision changed during open"));
         }
         let total_bin_backups = manifest.revision.as_ref().map_or(0, |r| r.total_bin_backups);
         Ok((
@@ -714,4 +733,31 @@ pub fn detached_project(mut project: Project, from: &Path, to: Option<&Path>) ->
         }
     }
     Ok(project)
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn recheck_changed_stamp_accepts_identical_bytes_and_refuses_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"record";
+        let hash = digest(data);
+        let path = dir.path().join(&hash);
+        fs::write(&path, data).unwrap();
+        let mut stamp = FileStamp::read(&path).unwrap();
+        let mut remaining = 2 * data.len() as u64;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, 2 * data.len() as u64);
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, data.len() as u64);
+        assert!(stamp == FileStamp::read(&path).unwrap());
+        fs::write(&path, b"broken").unwrap();
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
+    }
 }
