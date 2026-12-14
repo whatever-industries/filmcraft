@@ -39,7 +39,7 @@ impl Source {
         let online = picture(&s);
         assert!(online.as_chunks::<4>().0.iter().any(|px| px[0] > 200 && px[2] < 80));
         fs::rename(original, dir.join("Moved")).unwrap();
-        Self { f, id, moved: dir.join("Moved/camera.png"), online }
+        Self { f, id, moved: dir.join("Moved").join("camera.png"), online }
     }
     fn discover(&self, s: &mut Session) -> Value {
         let report = s.execute("media.search", json!({"folder":self.moved.parent(),"item":self.id})).unwrap();
