@@ -861,6 +861,36 @@ fn organizing_an_indexed_project_keeps_reels_deferred_and_checkpoint_independent
 }
 
 #[test]
+fn compatibility_scans_saved_media_without_touching_the_edit() {
+    use filmcraft_project::MediaRef;
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::new(tmp.path());
+    let mut s = f.open();
+    let stale = s.compatibility_job().unwrap();
+    for name in ["É.mov", "e\u{301}.MOV", "NUL.mov"] {
+        let result = s.execute("file.newColorMatte", json!({"color":"#2288bb","bin":f.cuts})).unwrap();
+        let id = ItemId(result["item"].as_u64().unwrap());
+        s.edit("Attach test media", |p, _| {
+            let media = p.item_mut(id).unwrap().as_media_mut().unwrap();
+            media.media = MediaRef::File { path: name.into() };
+            media.proxy = Some(MediaRef::File { path: "proxy.mov".into() });
+            Ok(())
+        })
+        .unwrap();
+    }
+    s.execute("file.save", json!({})).unwrap();
+    assert!(stale().is_err());
+    let before = fs::read(&f.manifest).unwrap();
+    let mut reopened = f.open();
+    let result = reopened.execute("project.checkCompatibility", json!({})).unwrap();
+    let warnings = result["findings"].as_array().unwrap();
+    assert_eq!(warnings.iter().filter(|v| v["reason"] == "collision").count(), 1, "{result}");
+    assert!(warnings.iter().any(|v| v["reason"] == "unsafeName" && v["path"] == "NUL.mov"));
+    assert!(warnings.iter().any(|v| v["role"] == "proxy" && v["reason"] == "missing"));
+    assert_eq!(before, fs::read(&f.manifest).unwrap());
+}
+
+#[test]
 fn retained_bin_media_check_follows_cross_bin_sources_and_includes_unused_clips() {
     use filmcraft_project::{MediaRef, MergedClip};
     let tmp = tempfile::tempdir().unwrap();

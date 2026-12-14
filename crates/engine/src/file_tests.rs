@@ -260,8 +260,8 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     fs::remove_dir(correction).unwrap();
     recovered.execute("file.recover", json!({})).unwrap();
     let media = recovered.project.item(filmcraft_project::ItemId(5)).unwrap().as_media().unwrap();
-    assert_eq!(media.media, filmcraft_project::MediaRef::File { path: folder.join("camera/original.mov").to_str().unwrap().into() });
-    assert_eq!(media.proxy, Some(filmcraft_project::MediaRef::File { path: folder.join("proxy/offline.mov").to_str().unwrap().into() }));
+    assert_eq!(media.media, filmcraft_project::MediaRef::File { path: folder.join("camera").join("original.mov").to_str().unwrap().into() });
+    assert_eq!(media.proxy, Some(filmcraft_project::MediaRef::File { path: folder.join("proxy").join("offline.mov").to_str().unwrap().into() }));
     assert_eq!(media.interpret.raw, Some(json!({"exposure":0.5})));
     assert!(!candidate.dir.exists());
     assert_eq!(recovered.project.notes, "Draft survives a restart");

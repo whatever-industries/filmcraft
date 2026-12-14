@@ -401,6 +401,7 @@ impl Session {
                     | "file.open"
                     | "file.openSharedBinList"
                     | "file.closeProject"
+                    | "project.checkCompatibility"
                     | "project.enableSharedEditing"
                     | "project.setBinAccess"
                     | "project.closeSharedBin"

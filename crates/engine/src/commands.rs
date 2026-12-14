@@ -4444,16 +4444,41 @@ fn build() -> Vec<CommandSpec> {
             Session::set_bin_access
         ),
         cmd!(
+            "project.checkCompatibility",
+            "Check Project Compatibility…",
+            ["File", "Shared Editing"],
+            None,
+            "{}",
+            crate::folder_edit::available,
+            Session::check_compatibility
+        ),
+        cmd!(
             "project.enableSharedEditing",
             "Enable Shared Editing",
-            ["File"],
+            ["File", "Shared Editing"],
             None,
             r#"{"name":str?}"#,
             crate::folder_edit::shared::can_enable,
             Session::enable_project_sharing
         ),
-        cmd!("project.leaveShared", "Leave Shared Bin Trial", ["File"], None, "{}", crate::folder_edit::shared::can_leave, Session::leave_shared),
-        cmd!("project.joinShared", "Join Shared Bin Trial", ["File"], None, r#"{"name":str?}"#, crate::folder_edit::shared::joinable, Session::join_shared),
+        cmd!(
+            "project.leaveShared",
+            "Leave Shared Bin Trial",
+            ["File", "Shared Editing"],
+            None,
+            "{}",
+            crate::folder_edit::shared::can_leave,
+            Session::leave_shared
+        ),
+        cmd!(
+            "project.joinShared",
+            "Join Shared Bin Trial",
+            ["File", "Shared Editing"],
+            None,
+            r#"{"name":str?}"#,
+            crate::folder_edit::shared::joinable,
+            Session::join_shared
+        ),
         query!("project.dismissSharedSave", "Dismiss Shared Save", "{}", Session::dismiss_shared_save),
         query!("project.sharedStatus", "Inspect Shared Bin Session", "{}", Session::shared_status),
         cmd!("project.disconnectShared", "Disconnect Shared Bin Session", [], None, "{}", crate::folder_edit::available, Session::disconnect_shared),
