@@ -4,6 +4,8 @@ use super::hooks::HostHooks;
 use super::*;
 
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod compatibility;
 mod control;
 mod files;
 mod frame;

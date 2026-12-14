@@ -82,15 +82,23 @@ struct Work {
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let dest = str_p(p, "destination").ok_or_else(|| bad("file.projectManager", "need `destination`"))?.to_string();
+    let portable = str_p(p, "mode") == Some("portable");
+    if portable && (cfg!(target_arch = "wasm32") || dest.is_empty()) {
+        return Err(bad("file.projectManager", "choose a local destination on desktop"));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if portable && (s.shared_session_active() || s.has_deferred_timelines()) {
+        return Err(bad("file.projectManager", "open the full project outside a shared session to collect a portable copy"));
+    }
     let consolidate = match str_p(p, "mode").unwrap_or("collect") {
-        "collect" => false,
+        "collect" | "portable" => false,
         "consolidate" | "transcode" => true,
-        m => return Err(bad("file.projectManager", format!("unknown mode `{m}` (collect | consolidate)"))),
+        m => return Err(bad("file.projectManager", format!("unknown mode `{m}` (collect | portable | consolidate)"))),
     };
-    let exclude_unused = bool_p(p, "excludeUnused").unwrap_or(true);
+    let exclude_unused = !portable && bool_p(p, "excludeUnused").unwrap_or(true);
     let handles = u64_p(p, "handles").unwrap_or(30) as i64;
-    let include_proxies = bool_p(p, "includeProxies").unwrap_or(!consolidate) && !consolidate;
-    let include_previews = bool_p(p, "includePreviews").unwrap_or(false);
+    let include_proxies = portable || bool_p(p, "includeProxies").unwrap_or(!consolidate) && !consolidate;
+    let include_previews = !portable && bool_p(p, "includePreviews").unwrap_or(false);
     let pr: &'static Preset =
         preset(str_p(p, "preset").unwrap_or(crate::proxies::DEFAULT_TRANSCODE_PRESET)).ok_or_else(|| bad("file.projectManager", "unknown preset"))?;
     let seqs: Vec<ItemId> = match p.get("sequences").and_then(Value::as_array) {
@@ -105,7 +113,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .map(str::to_string)
         .or_else(|| s.path.as_deref().and_then(|x| Path::new(x).file_stem()).map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| s.project.name.clone());
-    let dest_dir = PathBuf::from(&dest);
+    let (dest_dir, name) = if portable { (PathBuf::from(&dest).join("FilmCraft Copy"), String::from("Project")) } else { (PathBuf::from(&dest), name) };
     let project_path = dest_dir.join(format!("{name}.fcproj")).to_string_lossy().into_owned();
 
     // ---- the new project
@@ -142,16 +150,26 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for id in ids {
         let Some(m) = proj.item(id).and_then(|i| i.as_media()).cloned() else { continue };
         let MediaRef::File { path } = &m.media else { continue };
+        if portable && m.info.kind == MediaKind::ImageSequence {
+            return Err(bad("file.projectManager", "portable copies cannot collect numbered image sequences yet"));
+        }
         // Project files carry stored paths; use only the media pool's resolved, policy-approved
         // pathname for filesystem I/O. Keep the stored path in the project itself.
         let source_path = s.media.follow(path).map_err(|why| EngineError::Other(format!("{path} is not opened: {why}")))?;
-        let size = s.services.file_size(&source_path).unwrap_or(0);
+        let size = match s.services.file_size(&source_path) {
+            Ok(n) => n,
+            Err(e) if portable => return Err(EngineError::Other(format!("{path}: {e}"))),
+            Err(_) => 0,
+        };
         original_bytes += size;
         let file = Path::new(path);
         let stem = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("media-{}", id.0));
         let ext = file.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let transcode = consolidate && matches!(m.info.kind, MediaKind::Movie | MediaKind::AudioOnly) && ranges.contains_key(&id);
-        let (out, range) = if transcode {
+        let (out, range) = if portable {
+            result_bytes += size;
+            (portable_path(&dest_dir, id, "Media", &source_path), None)
+        } else if transcode {
             let rate = m.frame_rate();
             let (lo, hi) = ranges[&id];
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
@@ -171,18 +189,30 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
                     let pf = Path::new(&resolved_proxy);
                     let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
+                    let o = if portable {
+                        portable_path(&dest_dir, id, "Proxy", &resolved_proxy)
+                    } else {
+                        unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned()
+                    };
                     taken.push(o.clone());
                     let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
                     original_bytes += b;
                     result_bytes += b;
                     Some((resolved_proxy, o))
                 }
+                _ if portable => return Err(EngineError::Other(format!("Cannot copy proxy for item {}", id.0))),
                 _ => None,
             },
             _ => None,
         };
         work.push(Work { item: id, src_path: source_path, out, range, proxy });
+    }
+    if portable
+        && std::iter::once(&project_path)
+            .chain(work.iter().flat_map(|w| std::iter::once(&w.out).chain(w.proxy.as_ref().map(|(_, to)| to))))
+            .any(|path| path.encode_utf16().count() >= 260)
+    {
+        return Err(bad("file.projectManager", "choose a shorter destination path"));
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
@@ -196,7 +226,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     let summary = json!({
         "project": project_path,
-        "mode": if consolidate { "consolidate" } else { "collect" },
+        "mode": if portable {"portable"} else if consolidate { "consolidate" } else { "collect" },
         "originalBytes": original_bytes,
         "resultBytes": result_bytes,
         "files": files,
@@ -208,7 +238,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if std::fs::symlink_metadata(&project_path).is_ok() && !bool_p(p, "overwrite").unwrap_or(false) {
         return Err(EngineError::Other(format!("{project_path} already exists")));
     }
-    std::fs::create_dir_all(&dest_dir).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
+    if portable { std::fs::create_dir(&dest_dir) } else { std::fs::create_dir_all(&dest_dir) }.map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
 
     // ---- the job
     let sources: BTreeMap<ItemId, filmcraft_media::SharedSource> =
@@ -229,7 +259,13 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let services = s.services.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
-        let r = execute(proj, work, sources, previews.map(|d| (d, prev_dst)), JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services });
+        let r = execute(
+            proj,
+            work,
+            sources,
+            previews.map(|d| (d, prev_dst)),
+            JobEnv { portable, project_path: &project_path, pr, prog: &prog, services: &*services },
+        );
         let secs = t0.elapsed().as_secs_f64();
         let r = r.map(|bytes| filmcraft_export::Report {
             path: project_path.clone(),
@@ -261,8 +297,28 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// What a consolidate job runs against, apart from the project and its work list.
+fn portable_path(dir: &Path, id: ItemId, kind: &str, source: &str) -> String {
+    let name = Path::new(source).file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let name = craft_docpath::names::safe_file_name(&format!("{kind}-{}-{name}", id.0), "file");
+    dir.join(name).to_string_lossy().into_owned()
+}
+
+fn copy_file(from: &str, to: &str, portable: bool) -> std::io::Result<u64> {
+    if !portable {
+        return std::fs::copy(from, to);
+    }
+    let mut input = std::fs::File::open(from)?;
+    if !input.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular media file"));
+    }
+    let mut output = std::fs::File::create_new(to)?;
+    let n = std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    Ok(n)
+}
+
 struct JobEnv<'a> {
+    portable: bool,
     project_path: &'a str,
     pr: &'a Preset,
     prog: &'a filmcraft_export::Progress,
@@ -276,7 +332,8 @@ fn execute(
     previews: Option<(PathBuf, PathBuf)>,
     env: JobEnv<'_>,
 ) -> std::result::Result<u64, String> {
-    let JobEnv { project_path, pr, prog, services } = env;
+    let JobEnv { portable, project_path, pr, prog, services } = env;
+    let stored = |out: &str| if portable { Path::new(out).file_name().unwrap_or_default().to_string_lossy().into_owned() } else { out.to_owned() };
     let mut bytes = 0;
     let openers = filmcraft_codecs::openers();
     for w in &work {
@@ -289,7 +346,7 @@ fn execute(
         }
         match w.range {
             None => {
-                bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
+                bytes += copy_file(&w.src_path, &w.out, portable).map_err(|e| format!("copying {}: {e}", w.src_path))?;
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
@@ -311,16 +368,16 @@ fn execute(
         }
         if let Some((from, to)) = &w.proxy {
             bytes += std::fs::create_dir_all(Path::new(to).parent().unwrap_or(Path::new(".")))
-                .and_then(|_| std::fs::copy(from, to))
+                .and_then(|_| copy_file(from, to, portable))
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
         let identity = crate::relink::identity_of(services, &w.out).ok();
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
-            mm.media = MediaRef::File { path: w.out.clone() };
+            mm.media = MediaRef::File { path: stored(&w.out) };
             mm.offline = false;
             mm.identity = identity;
             mm.proxy = match (&w.proxy, w.range) {
-                (Some((_, to)), None) => Some(MediaRef::File { path: to.clone() }),
+                (Some((_, to)), None) => Some(MediaRef::File { path: stored(to) }),
                 _ => None,
             };
         }
@@ -329,7 +386,11 @@ fn execute(
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
     }
     let data = filmcraft_format::encode(&proj, false);
-    filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
+    if portable && prog.cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    let write = if portable { filmcraft_format::atomic_write_new } else { filmcraft_format::atomic_write };
+    write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
     Ok(bytes + data.len() as u64)
 }
@@ -411,7 +472,7 @@ pub fn commands() -> Vec<CommandSpec> {
         label: "Project Manager…",
         menu: &["File"],
         shortcut: None,
-        params: r#"{"destination":str,"mode":"collect|consolidate","sequences":[id]?,"excludeUnused":bool=true,"handles":frames=30,"preset":"prores_lt|prores_hq|h264|…","includeProxies":bool,"includePreviews":bool=false,"projectName":str?,"dryRun":bool=false,"overwrite":bool=false,"wait":bool=false}"#,
+        params: r#"{"destination":str,"mode":"collect|portable|consolidate","sequences":[id]?,"excludeUnused":bool=true,"handles":frames=30,"preset":"prores_lt|prores_hq|h264|…","includeProxies":bool,"includePreviews":bool=false,"projectName":str?,"dryRun":bool=false,"overwrite":bool=false,"wait":bool=false}"#,
         enabled: |s| if s.project.sequences().next().is_some() { Ok(()) } else { Err("the project has no sequences".into()) },
         run,
         journal: false,

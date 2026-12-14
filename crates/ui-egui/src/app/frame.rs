@@ -76,6 +76,8 @@ impl FilmcraftApp {
         panels::dialogs::show(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.show_shared_save(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_compatibility(&ctx);
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, ui);
         if !self.ui.show_status_bar {
