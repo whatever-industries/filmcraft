@@ -638,6 +638,13 @@ fn read_meta(dir: &Path) -> io::Result<JournalMeta> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn cleanup_checkpoint_records(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    filmcraft_format::project_folder::remove_checkpoint_records(dir)
+}
+
 fn remove_if_present(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1487,11 +1494,7 @@ impl Worker {
             self.checkpoints = Default::default();
             // Marker removal commits the decision. A cleanup failure can leave
             // surplus records, but must not undo an acknowledged bin decision.
-            let cleanup = (|| {
-                #[cfg(unix)]
-                File::open(&self.session_dir)?.sync_all()?;
-                filmcraft_format::project_folder::remove_checkpoint_records(&self.session_dir)
-            })();
+            let cleanup = cleanup_checkpoint_records(&self.session_dir);
             if let Err(e) = cleanup {
                 self.error(format!("recovery journal cleared; record cleanup: {e}"));
             }
