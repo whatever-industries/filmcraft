@@ -244,10 +244,15 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn needs_compatibility_check(app: &FilmcraftApp, id: &str) -> bool {
+    matches!(id, "project.checkCompatibility" | "project.enableSharedEditing") && app.session.is_enabled(id)
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
-    if matches!(id, "project.checkCompatibility" | "project.enableSharedEditing") && app.session.is_enabled(id) {
+    if needs_compatibility_check(app, id) {
         return app.start_compatibility(ctx, (id == "project.enableSharedEditing").then_some(params));
     }
     app.ui.script.sync_project(&app.session.project_instance);

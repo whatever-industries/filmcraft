@@ -13,6 +13,17 @@ struct Check {
     report: Option<Arc<Result<Value, String>>>,
 }
 
+impl Check {
+    fn poll(&self) -> Option<Result<Value, String>> {
+        let result = self.receiver.lock().map_err(|_| mpsc::TryRecvError::Disconnected).and_then(|rx| rx.try_recv());
+        match result {
+            Ok(value) => Some(value),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(tl!("Compatibility check interrupted.").to_owned())),
+        }
+    }
+}
+
 fn dialog_id() -> egui::Id {
     egui::Id::unique("project-compatibility")
 }
@@ -53,11 +64,7 @@ impl FilmcraftApp {
             return;
         }
         if check.report.is_none() {
-            check.report = match check.receiver.lock().unwrap().try_recv() {
-                Ok(value) => Some(Arc::new(value)),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(_) => Some(Arc::new(Err(tl!("Compatibility check interrupted.").to_owned()))),
-            };
+            check.report = check.poll().map(Arc::new);
         }
         let mut close = false;
         let mut enable = false;
@@ -124,5 +131,28 @@ impl FilmcraftApp {
         } else {
             ctx.data_mut(|data| data.insert_temp(id, Some(check)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_receiver_cannot_enable_sharing_even_with_a_queued_report() {
+        let (tx, rx) = mpsc::channel();
+        let check = Check { epoch: 0, path: None, revision: String::new(), enable: Some(json!({})), receiver: Arc::new(Mutex::new(rx)), report: None };
+        assert!(check.poll().is_none());
+        tx.send(Ok(json!({"count":0}))).unwrap();
+        let receiver = check.receiver.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let _guard = receiver.lock().unwrap();
+                panic!("interrupt compatibility check");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(matches!(check.poll(), Some(Err(_))));
     }
 }
