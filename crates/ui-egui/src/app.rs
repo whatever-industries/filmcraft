@@ -4,6 +4,8 @@ use super::hooks::HostHooks;
 use super::*;
 
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod compatibility;
 mod control;
 mod files;
 mod frame;
@@ -13,8 +15,6 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
-#[cfg(not(target_arch = "wasm32"))]
-mod compatibility;
 #[cfg(not(target_arch = "wasm32"))]
 mod shared_save;
 mod textures;
